@@ -33,7 +33,7 @@
 
 ## 怎么用
 
-如果你拿到的是发行压缩包，解压后直接双击 `启动灵动岛.vbs` 就行；不想用了双击 `停止灵动岛.cmd`，它只会结束这个目录里的进程。想装到本机、并且让桌面多一个快捷方式的话，在解压出来的目录里运行 `scripts\install.ps1`，它会复制到 `%LOCALAPPDATA%\SuperIsland` 并建一个「超级岛」快捷方式，不需要管理员权限。
+安装包放在 [Releases](https://github.com/yunwufuxiao9178/super-island/releases) 里，下载最新的 zip，解压后双击里面的 `一键安装.cmd` 就会装到本机；只想临时用一下的话，直接双击 `island\启动灵动岛.vbs` 也能跑。不想用了双击 `停止灵动岛.cmd`，它只会结束这个目录里的进程。想装到本机、并且让桌面多一个快捷方式的话，在解压出来的目录里运行 `scripts\install.ps1`，它会复制到 `%LOCALAPPDATA%\SuperIsland` 并建一个「超级岛」快捷方式，不需要管理员权限。
 
 如果是直接 clone 仓库来跑，先执行一次 `scripts\fetch-electron.ps1` 把 Electron 运行时下下来（走 npmmirror 镜像，只保留中英三个语言包），然后再双击 `启动灵动岛.vbs`。想开机自启，把桌面快捷方式放进启动文件夹即可，我没有内置这个开关。
 
