@@ -1,0 +1,16 @@
+* text=auto
+
+# Windows scripts: keep CRLF so double-click / powershell.exe behave exactly like
+# the tested build (PowerShell 5.1 scripts with non-ASCII text also need their BOM,
+# which git keeps as-is).
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.vbs text eol=crlf
+*.bat text eol=crlf
+
+# web/renderer files are loaded by Chromium and read fine with LF
+*.js   text eol=lf
+*.css  text eol=lf
+*.html text eol=lf
+*.md   text eol=lf
+*.json text eol=lf

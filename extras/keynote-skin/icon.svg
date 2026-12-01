@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Keynote skin">
+  <defs>
+    <linearGradient id="keynote-skin-plate" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#15161c"/>
+      <stop offset="1" stop-color="#08080a"/>
+    </linearGradient>
+    <linearGradient id="keynote-skin-arc" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#5c6dcc"/>
+      <stop offset="0.55" stop-color="#8fa3ff"/>
+      <stop offset="1" stop-color="#dfe5ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="33" height="33" rx="9" fill="url(#keynote-skin-plate)"/>
+  <rect x="1.5" y="1.5" width="33" height="33" rx="9" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
+  <path d="M7 24c4.2-8.6 8.4-12.9 12.6-12.9S27.4 15.4 29 19" fill="none" stroke="url(#keynote-skin-arc)" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="29" cy="24.5" r="2.4" fill="#e8c069"/>
+</svg>

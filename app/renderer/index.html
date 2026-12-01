@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>island</title>
+  <script>
+    window.addEventListener('error', function (e) {
+      try { window.island && window.island.log('JSERR ' + (e.message || '') + ' @' + (e.filename || '') + ':' + (e.lineno || 0)); } catch (_) {}
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      try { window.island && window.island.log('REJECT ' + (e.reason && e.reason.message || e.reason)); } catch (_) {}
+    });
+  </script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="stage">
+    <div id="row">
+      <div id="island" data-view="clock">
+        <div class="sheen"></div>
+
+        <div class="content" id="cClock">
+          <div class="lamps" id="lamps">
+            <span class="lamp red"></span>
+            <span class="lamp amber"></span>
+            <span class="lamp green"></span>
+          </div>
+          <div class="clock" id="clockText">--:--</div>
+        </div>
+
+        <div class="content" id="cMusicMini">
+          <span class="eq"><i></i><i></i><i></i></span>
+          <span class="mini-title" id="miniTitle">未在播放</span>
+        </div>
+
+        <div class="content" id="cMenu">
+          <div class="menu-row" data-act="music">
+            <span class="mi">♪</span><span class="ml">音乐</span><span class="ms" id="menuMusicSub">未在播放</span>
+          </div>
+          <div class="menu-row" data-act="display">
+            <span class="mi">▭</span><span class="ml">显示输出</span><span class="ms" id="menuDisplaySub">扩展</span>
+          </div>
+          <div class="menu-row" data-act="recenter">
+            <span class="mi">⊙</span><span class="ml">回到顶部中央</span><span class="ms"></span>
+          </div>
+          <div class="menu-row danger" data-act="quit">
+            <span class="mi">⏻</span><span class="ml">退出灵动岛</span><span class="ms"></span>
+          </div>
+        </div>
+
+        <div class="content" id="cMusicCard">
+          <div class="mc-head">
+            <div class="mc-art" id="mcArt"><img id="mcArtImg" alt="" /></div>
+            <div class="mc-meta">
+              <div class="mc-title" id="mcTitle">—</div>
+              <div class="mc-artist" id="mcArtist"></div>
+            </div>
+            <div class="mc-eq" id="mcEq"><i></i><i></i><i></i><i></i></div>
+          </div>
+          <div class="mc-progress" id="mcProgress">
+            <div class="mc-track"><div class="mc-fill" id="mcFill"></div><div class="mc-knob" id="mcKnob"></div></div>
+          </div>
+          <div class="mc-times"><span id="mcPos">0:00</span><span id="mcDur">0:00</span></div>
+          <div class="mc-controls">
+            <button class="mc-btn" data-mc="prev">⏮</button>
+            <button class="mc-btn play" id="mcPlay" data-mc="toggle">▶</button>
+            <button class="mc-btn" data-mc="next">⏭</button>
+            <div class="mc-vol">
+              <span class="mc-volico">🔊</span>
+              <div class="vol-track" id="volTrack"><div class="vol-fill" id="volFill"></div><div class="vol-knob" id="volKnob"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="content" id="cDisplayCard">
+          <div class="dc-title">显示输出</div>
+          <div class="dc-grid" id="dcGrid">
+            <button class="dc-btn" data-mode="internal">仅主屏</button>
+            <button class="dc-btn" data-mode="clone">复制</button>
+            <button class="dc-btn" data-mode="extend">扩展</button>
+            <button class="dc-btn" data-mode="external">仅外接</button>
+          </div>
+          <div class="dc-sub" id="dcSub">—</div>
+        </div>
+
+        <div class="content" id="cNotifCard">
+          <div class="nt-icon" id="ntIcon">微</div>
+          <div class="nt-body">
+            <div class="nt-top"><span id="ntApp">微信</span><span class="nt-time" id="ntTime">刚刚</span></div>
+            <div class="nt-text" id="ntText">—</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="dot" title="">
+        <img id="dotArt" alt="" />
+        <span id="dotInner">♪</span>
+      </div>
+    </div>
+  </div>
+  <script src="island.js"></script>
+</body>
+</html>

@@ -1,0 +1,205 @@
+/* ---------- reasoning level: chip + translucent glass popover ---------- */
+.ks-reason {
+  position: relative;
+  display: inline-flex;
+}
+
+.ks-reason-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  margin: -3px 0 -3px 4px;
+  border: 0;
+  cursor: pointer;
+  border-radius: 12px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-tertiary);
+  background:
+    linear-gradient(180deg, rgba(255,255,255, calc(.11 * var(--ks-mat))), rgba(255,255,255, calc(.03 * var(--ks-mat))));
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255, calc(.14 * var(--ks-mat))),
+    inset 0 0 0 1px rgba(255,255,255,.09),
+    0 8px 18px -18px rgba(0,0,0,.95);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  transition: background 180ms cubic-bezier(.22,.9,.28,1), color 180ms cubic-bezier(.22,.9,.28,1);
+}
+
+.ks-reason-chip b {
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.ks-reason-chip:hover {
+  background: rgba(255,255,255,.09);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.ks-reason-chip[data-open] {
+  background: rgba(167,139,250,.16);
+}
+
+.ks-reason-chip[data-max] b {
+  color: #cbb8ff;
+}
+
+body:not([data-ds-dark-theme]) .ks-reason-chip {
+  background: linear-gradient(180deg, #fdfaf1, #f4ecda);
+  box-shadow: inset 0 1px 0 #fff, 0 8px 16px -16px rgba(60,52,30,.45);
+}
+
+.ks-reason-pop {
+  position: fixed;
+  z-index: 95;
+  width: 278px;
+  padding: 12px 13px 13px;
+  border-radius: 14px;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.085), rgba(255,255,255,.02) 48%, rgba(255,255,255,.045)),
+    rgba(16,13,24,.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.13),
+    0 32px 64px -30px rgba(0,0,0,.95);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  animation: ks-pop-in 300ms cubic-bezier(.22,.9,.28,1) both;
+}
+
+body:not([data-ds-dark-theme]) .ks-reason-pop {
+  background: linear-gradient(180deg, rgba(255,255,255,.96), rgba(255,255,255,.78));
+  box-shadow: inset 0 1px 0 #fff, 0 26px 50px -30px rgba(40,40,60,.45);
+}
+
+@keyframes ks-pop-in {
+  from { opacity: 0; transform: translateY(7px) scale(.975); }
+  to { opacity: 1; transform: none; }
+}
+
+.ks-rp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.ks-rp-head b {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 500;
+  color: #cbb8ff;
+}
+
+body:not([data-ds-dark-theme]) .ks-rp-head b {
+  color: #7c5cf0;
+}
+
+.ks-rp-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary);
+  margin: 9px 0 6px;
+}
+
+.ks-rp-track {
+  position: relative;
+  height: 26px;
+  border-radius: 8px;
+  cursor: ew-resize;
+  background: rgba(255,255,255,.05);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.09), inset 0 0 0 1px rgba(255,255,255,.03);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+}
+
+.ks-rp-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+}
+
+.ks-rp-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: linear-gradient(90deg, rgba(167,139,250,.35), rgba(167,139,250,.8));
+  transition: width 380ms cubic-bezier(.22,1,.36,1), background 320ms cubic-bezier(.22,.9,.28,1), box-shadow 320ms;
+}
+
+.ks-rp-track[data-max] .ks-rp-fill {
+  background: linear-gradient(270deg,
+    #d9cbff 0%, rgba(190,165,255,.92) 22%, rgba(160,130,250,.62) 55%,
+    rgba(130,100,235,.22) 82%, rgba(120,95,220,0) 100%);
+  box-shadow: inset 0 0 22px rgba(180,150,255,.28);
+}
+
+.ks-rp-parts {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 1;
+  transition: opacity 320ms cubic-bezier(.22,.9,.28,1);
+}
+
+.ks-rp-track[data-max] .ks-rp-parts {
+  opacity: 1;
+}
+
+.ks-rp-parts i {
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  opacity: 0;
+  background: rgba(240,233,255,.95);
+}
+
+.ks-rp-track[data-max] .ks-rp-parts i {
+  animation-name: ks-rp-drift;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@keyframes ks-rp-drift {
+  0% { transform: translateX(0); opacity: 0; }
+  14% { opacity: .9; }
+  70% { opacity: .55; }
+  100% { transform: translateX(-250px); opacity: 0; }
+}
+
+.ks-rp-dot {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: rgba(255,255,255,.30);
+  box-shadow: 0 0 4px rgba(255,255,255,.12);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.ks-rp-knob {
+  position: absolute;
+  top: -4px;
+  width: 12px;
+  height: 34px;
+  border-radius: 7px;
+  transform: translateX(-50%);
+  z-index: 3;
+  background: linear-gradient(180deg, #fff, #dcd4ff);
+  box-shadow: 0 0 12px rgba(167,139,250,.75), 0 1px 3px rgba(0,0,0,.5);
+  transition: left 420ms cubic-bezier(.2,1.2,.3,1), box-shadow 320ms;
+}
+
+.ks-rp-track[data-max] .ks-rp-knob {
+  box-shadow: 0 0 22px rgba(196,181,253,.95), 0 0 5px rgba(255,255,255,.9);
+}
+

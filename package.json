@@ -1,0 +1,12 @@
+{
+  "name": "super-island",
+  "version": "5.4.0",
+  "private": true,
+  "description": "A Dynamic Island style desktop widget for Windows 11: status lamps, media controls, display switching, WeChat message cards and auto-hide while gaming.",
+  "main": "app/main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "powershell -NoProfile -ExecutionPolicy Bypass -File launch.ps1",
+    "fetch-runtime": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-electron.ps1"
+  }
+}

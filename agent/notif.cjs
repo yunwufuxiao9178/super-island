@@ -1,0 +1,79 @@
+'use strict';
+// Read Win11 notification store, emit new ones (WeChat only by default).
+const { DatabaseSync } = require('node:sqlite');
+const fs = require('fs');
+const path = require('path');
+
+const BRIDGE = path.join(__dirname, '..', '.bridge');
+const STATE = path.join(BRIDGE, 'notif-state.json');
+const DB = path.join(process.env.LOCALAPPDATA || '', 'Microsoft/Windows/Notifications/wpndatabase.db');
+
+function emit(o) {
+  try { process.stdout.write(JSON.stringify(o) + '\n'); } catch (_) {}
+}
+
+let lastId = 0;
+try { lastId = JSON.parse(fs.readFileSync(STATE, 'utf8')).lastId || 0; } catch (_) {}
+
+let db = null;
+function open() {
+  try {
+    db = new DatabaseSync(DB, { readOnly: true });
+    return true;
+  } catch (e) {
+    emit({ t: 'log', msg: 'db open fail: ' + e.message });
+    db = null;
+    return false;
+  }
+}
+
+function textOf(payload) {
+  if (!payload) return [];
+  const s = Buffer.from(payload).toString('utf8');
+  const out = [];
+  const re = /<(text|title)[^>]*>([\s\S]*?)<\/(?:text|title)>/g;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const v = m[2].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"').trim();
+    if (v) out.push(v);
+  }
+  return out;
+}
+
+function poll() {
+  if (!db && !open()) return;
+  try {
+    const rows = db.prepare(
+      `SELECT n.Id AS id, n.Payload AS payload, h.PrimaryId AS app
+       FROM Notification n LEFT JOIN NotificationHandler h ON h.RecordId = n.HandlerId
+       WHERE n.Id > ? ORDER BY n.Id ASC LIMIT 20`
+    ).all(lastId);
+    for (const r of rows) {
+      lastId = r.id;
+      const app = String(r.app || '');
+      const texts = textOf(r.payload);
+      if (!texts.length) continue;
+      emit({ t: 'notif', id: r.id, app, title: texts[0] || '', body: texts[1] || texts[0] || '' });
+    }
+    if (rows.length) fs.writeFileSync(STATE, JSON.stringify({ lastId }));
+  } catch (e) {
+    emit({ t: 'log', msg: 'poll fail: ' + e.message });
+    try { db.close(); } catch (_) {}
+    db = null;
+  }
+}
+
+// initialise cursor so old notifications are ignored
+if (!lastId) {
+  try {
+    const d = new DatabaseSync(DB, { readOnly: true });
+    const row = d.prepare('SELECT MAX(Id) AS m FROM Notification').get();
+    lastId = Number(row.m || 0);
+    fs.writeFileSync(STATE, JSON.stringify({ lastId }));
+    d.close();
+  } catch (e) { emit({ t: 'log', msg: 'init fail: ' + e.message }); }
+}
+
+emit({ t: 'ready', lastId });
+setInterval(poll, 700);
+poll();
