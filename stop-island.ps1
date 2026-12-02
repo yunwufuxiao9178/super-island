@@ -11,7 +11,8 @@ $procs = Get-CimInstance Win32_Process | Where-Object {
         $_.CommandLine -like "*$app\runtime-electron\electron.exe*" -or
         $_.CommandLine -like "*$app\agent\media.ps1*" -or
         $_.CommandLine -like "*$app\agent\display.ps1*" -or
-        $_.CommandLine -like "*$app\agent\notif.cjs*" -or $_.CommandLine -like "*$app\agent\wechat.ps1*" -or $_.CommandLine -like "*$app\agent\game-watch.ps1*"
+        $_.CommandLine -like "*$app\agent\notif.cjs*" -or $_.CommandLine -like "*$app\agent\wechat.ps1*" -or $_.CommandLine -like "*$app\agent\game-watch.ps1*" -or
+        ($_.Name -eq 'island-art.exe' -and $_.ExecutablePath -eq (Join-Path $app 'agent\art\dist\island-art.exe'))
     )
 }
 foreach ($p in $procs) {

@@ -33,6 +33,10 @@ foreach ($p in $stale) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction
 $staleNode = Get-CimInstance Win32_Process -Filter "Name='electron.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -match 'notif\.cjs' }
 foreach ($p in $staleNode) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch { } }
+$artExe = Join-Path $app 'agent\art\dist\island-art.exe'
+$staleArt = Get-CimInstance Win32_Process -Filter "Name='island-art.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -eq $artExe }
+foreach ($p in $staleArt) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch { } }
 
 $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File')
 Start-Process -FilePath 'powershell.exe' -ArgumentList ($psArgs + @((Join-Path $app 'agent\media.ps1'))) -WindowStyle Hidden
@@ -42,9 +46,20 @@ Start-Process -FilePath 'powershell.exe' -ArgumentList ($psArgs + @((Join-Path $
 
 $artExe = Join-Path $app 'agent\art\dist\island-art.exe'
 if (Test-Path $artExe) {
-    Start-Process -FilePath $artExe -ArgumentList (Join-Path $app '.bridge') -WindowStyle Hidden
+    # Start via CreateProcess (UseShellExecute = false): Start-Process goes through the
+    # shell, and on machines with a security suite that path can be silently cancelled
+    # for unsigned helpers, which used to abort the whole launcher.
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $artExe
+        $psi.Arguments = '"' + (Join-Path $app '.bridge') + '"'
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.WorkingDirectory = $app
+        [void][System.Diagnostics.Process]::Start($psi)
+    } catch { }
 }
 
 $exe = Join-Path $app 'runtime-electron\electron.exe'
 $userData = '--user-data-dir=' + (Join-Path $app '.userdata')
-Start-Process -FilePath $exe -ArgumentList @($app, '--no-sandbox', $userData) -WorkingDirectory $app
+Start-Process -FilePath $exe -ArgumentList @(('"' + $app + '"'), '--no-sandbox', ('"' + $userData + '"')) -WorkingDirectory $app

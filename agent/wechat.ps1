@@ -67,6 +67,15 @@ function Emit {
     } catch { }
 }
 
+$script:lastHealthKey = ''
+function Emit-Health {
+    param([string]$Status, [string]$Message)
+    $key = $Status + '|' + $Message
+    if ($key -eq $script:lastHealthKey) { return }
+    $script:lastHealthKey = $key
+    Emit @{ t = 'health'; module = 'wechat'; status = $Status; message = $Message }
+}
+
 $cellClass = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ClassNameProperty, 'mmui::ChatSessionCell')
 $script:heldCells = @()
@@ -128,6 +137,7 @@ function Convert-Cell {
 }
 
 function Read-Rows {
+    $script:lastReadError = ''
     $cells = @()
     $roots = Get-WeChatRoots
     foreach ($root in $roots) {
@@ -139,7 +149,7 @@ function Read-Rows {
                 $cells = $script:heldCells
                 break
             }
-        } catch { }
+        } catch { $script:lastReadError = $_.Exception.Message }
     }
     if ($cells.Count -eq 0 -and $script:heldCells.Count -gt 0) {
         $alive = @()
@@ -269,15 +279,22 @@ try {
 } catch { }
 
 Write-Log ("start baseline={0} state={1}" -f $baseline, $state.Count)
+Emit @{ t = 'ready'; module = 'wechat'; pid = $PID }
+Emit-Health -Status 'starting' -Message '正在检测微信窗口'
+$startedAt = Get-Date
 $seenRows = 0
 $idleLogged = $false
 
 while ($true) {
     if (Test-Path -LiteralPath $stopFlag) { break }
 
-    $rows = @(Read-Rows)
+    $rows = @()
+    try { $rows = @(Read-Rows) } catch { $script:lastReadError = $_.Exception.Message }
     if ($rows.Count -gt 0) {
+        $script:lastReadError = ''
+        Emit-Health -Status 'ok' -Message ("只读提醒正常 · {0} 个可见会话" -f $rows.Count)
         if (-not $idleLogged) { Write-Log ("reading {0} chats" -f $rows.Count); $idleLogged = $true }
+        $stateDirty = $baseline
         foreach ($r in $rows) {
             $prev = $null
             if ($state.ContainsKey($r.chat)) { $prev = $state[$r.chat] }
@@ -294,14 +311,28 @@ while ($true) {
                     }
                 }
             }
+            if (-not $prev -or [int]$prev.u -ne [int]$r.unread -or [string]$prev.s -ne [string]$r.summary) { $stateDirty = $true }
             $state[$r.chat] = @{ u = $r.unread; s = $r.summary }
         }
         if ($baseline) { $baseline = $false; Write-Log 'baseline taken' }
         $seenRows = $rows.Count
-        Save-State
-    } elseif ($seenRows -eq 0 -and -not $idleLogged) {
-        $idleLogged = $true
-        Write-Log 'WeChat window not readable yet (open it once)'
+        # V5.5：只有未读数或摘要真正变化才写状态文件，不再每轮重复写盘。
+        if ($stateDirty) { Save-State }
+    } elseif ($script:lastReadError) {
+        $msg = [string]$script:lastReadError
+        if ($msg.Length -gt 120) { $msg = $msg.Substring(0, 120) }
+        Emit-Health -Status 'error' -Message ('微信界面读取失败：' + $msg)
+    } else {
+        $wxRunning = @(Get-Process -Name Weixin, WeChat -ErrorAction SilentlyContinue).Count -gt 0
+        if (-not $wxRunning) {
+            Emit-Health -Status 'idle' -Message '微信未运行，提醒待命'
+        } elseif (((Get-Date) - $startedAt).TotalSeconds -ge 15) {
+            Emit-Health -Status 'warn' -Message '微信已运行但读不到会话；请打开主窗口，或检查是否换版'
+        }
+        if ($seenRows -eq 0 -and -not $idleLogged) {
+            $idleLogged = $true
+            Write-Log 'WeChat window not readable yet (open it once)'
+        }
     }
 
     try {

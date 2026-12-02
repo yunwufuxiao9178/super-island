@@ -385,11 +385,13 @@ function Update-DshState {
 
 # ---------------- media poll ----------------
 $script:lastArtKey = ''
+$script:lastMediaPlaying = $false
 function Poll-Media {
   $mgr = Get-Mgr
-  if ($null -eq $mgr) { Send-Line @{ t = 'media'; ok = $false }; return }
+  if ($null -eq $mgr) { $script:lastMediaPlaying = $false; Send-Line @{ t = 'media'; ok = $false }; return }
   $s = Select-Session $mgr
   if ($null -eq $s) {
+    $script:lastMediaPlaying = $false
     Send-Line @{ t = 'media'; ok = $true; playing = $false; status = 'none'; title = ''; artist = ''; album = ''; appId = ''; pos = 0; dur = 0; vol = (Read-Volume ''); muted = [IslandNative]::GetMute(); artKey = '' }
     return
   }
@@ -423,6 +425,7 @@ function Poll-Media {
   $vNow = (Read-Volume $out.appId)
   if ($vNow -lt 0 -and $null -ne $script:lastVol) { $out.vol = $script:lastVol } else { $out.vol = $vNow; if ($vNow -ge 0) { $script:lastVol = $vNow } }
   $out.muted = [IslandNative]::GetMute()
+  $script:lastMediaPlaying = [bool]$out.playing
   Send-Line $out
 }
 
@@ -503,15 +506,17 @@ $script:lastDump = [datetime]::MinValue
 while ($true) {
   if (Test-Path $script:stopFlag) { break }
   $now = [datetime]::UtcNow
-  if (($now - $script:lastMedia).TotalMilliseconds -ge 500) {
+  $mediaInterval = if ($script:lastMediaPlaying) { 1000 } else { 2500 }
+  if (($now - $script:lastMedia).TotalMilliseconds -ge $mediaInterval) {
     $script:lastMedia = $now
-    try { Poll-Media } catch { Send-Line @{ t = 'error'; where = 'media'; msg = $_.Exception.Message } }
+    try { Poll-Media } catch { $script:lastMediaPlaying = $false; Send-Line @{ t = 'error'; where = 'media'; msg = $_.Exception.Message } }
   }
-  if (($now - $script:lastTitle).TotalMilliseconds -ge 200) {
+  if (($now - $script:lastTitle).TotalMilliseconds -ge 500) {
     $script:lastTitle = $now
     try { Update-DshState } catch { }
   }
   try { Check-Click } catch { }
   try { Check-Commands } catch { }
-  Start-Sleep -Milliseconds 8
+  # 命令/全局点击保持 40Hz；媒体与标题各自低频执行，不再每 8ms 全速空转。
+  Start-Sleep -Milliseconds 25
 }

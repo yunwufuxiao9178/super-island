@@ -1,4 +1,4 @@
-# Island music watcher (Windows PowerShell 5.1, ASCII only).
+﻿# Island music watcher (Windows PowerShell 5.1, ASCII only).
 # Resident, edge-triggered: launches the island when music starts playing
 # while the island itself is not running. ~2s poll, negligible CPU.
 $ErrorActionPreference = 'Continue'

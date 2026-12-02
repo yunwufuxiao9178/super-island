@@ -12,6 +12,7 @@ function createMock() {
     hitRect(r) { mock.lastHitRect = r; },
     mediaCmd(o) { mock.lastMediaCmd = o; },
     displayCmd(o) { mock.lastDisplayCmd = o; },
+    wechatCmd(o) { mock.lastWechatCmd = o; },
     quit() { mock.quitCalled = true; },
     recenter() {},
     log() {},
@@ -30,7 +31,7 @@ const GEO = {
   clock: { w: 96, h: 32, r: 16 },
   lamps: { w: 118, h: 32, r: 16 },
   musicMini: { w: 178, h: 32, r: 16 },
-  menu: { w: 236, h: 158, r: 28 },
+  menu: { w: 236, h: 190, r: 28 },
   musicCard: { w: 340, h: 172, r: 30 },
   displayCard: { w: 340, h: 178, r: 30 },
   notifCard: { w: 340, h: 74, r: 24 },
@@ -45,7 +46,7 @@ const state = {
   main: 'clock',      // clock | music
   secondary: null,    // null | 'music' | 'clock'
   dsh: 'idle',
-  music: { ok: false, playing: false, status: 'none', title: '', artist: '', pos: 0, dur: 0, vol: 0.3, art: null },
+  music: { ok: false, playing: false, status: 'none', title: '', artist: '', album: '', pos: 0, dur: 0, vol: 0.3, art: null },
   display: { mode: 'extend', displays: [], ready: false },
   drag: { down: false, moved: false, startX: 0, x: 0, springX: 0, vx: 0, active: false, dir: 0 },
   hidden: false,   // 拖到边缘后完全隐藏
@@ -56,6 +57,8 @@ const state = {
   notifTimer: null,
   notifChat: null, // notifCard 对应的微信会话（点击卡片打开它）
   cardTimer: null,
+  health: {},
+  pendingArt: null,
 };
 
 const S = {
@@ -126,7 +129,9 @@ function applyView() {
   dot.classList.toggle('show', !!showDot);
   dot.classList.toggle('left', state.secondary === 'clock');
   paintDot();
+  paintHealth();
   reportHitRect();
+  invalidate();
 }
 
 function isCardOpen() {
@@ -146,7 +151,21 @@ let lastAppliedView = '';
 let morphTimer = 0;
 let morphBlurTimer = 0;
 let lastHitFrame = 0;
+let rafId = 0;
+
+/* V5.5：静止时不保留 60fps 的空转 rAF。状态变化/拖拽/弹簧动画调用
+   invalidate()，弹簧停稳后自动停帧；音乐进度由下面的 250ms 低频计时器推进。 */
+function invalidate() {
+  if (rafId) return;
+  lastT = performance.now();
+  rafId = requestAnimationFrame(frame);
+}
+function springActive(s, target) {
+  return Math.abs(s.x - target) > 0.02 || Math.abs(s.v) > 0.02;
+}
+
 function frame(now) {
+  rafId = 0;
   const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
   lastT = now;
 
@@ -228,13 +247,12 @@ function frame(now) {
     api.hide({ x: row.offsetLeft, y: row.offsetTop, w: row.offsetWidth, h: row.offsetHeight });
   }
 
-  // music progress interpolation
-  const m = state.music;
-  if (m.playing && m.dur > 0 && !state.seeking) {
-    m.pos = Math.min(m.dur, m.pos + dt);
-    paintProgress();
-  }
-  requestAnimationFrame(frame);
+  const targetStage = state.drag.active
+    ? 1 - Math.max(0, Math.min(1, (Math.abs(state.drag.dx) - HIDE_START) / (HIDE_FULL - HIDE_START)))
+    : (state.hidden ? 0 : 1);
+  const dragMoving = state.drag.active || Math.abs(state.drag.springX - targetX) > 0.1 || Math.abs(state.drag.vx) > 0.1;
+  if (springActive(S.w, g.w) || springActive(S.h, g.h) || springActive(S.r, g.r) ||
+      springActive(S.stage, targetStage) || dragMoving) invalidate();
 }
 
 /* ---------------- painting ---------------- */
@@ -256,6 +274,16 @@ function paintProgress() {
     $('mcPos').textContent = fmt(m.pos);
     $('mcDur').textContent = fmt(m.dur);
   }
+}
+
+function applyPendingArt() {
+  const a = state.pendingArt;
+  const m = state.music;
+  if (!a || !a.data || !m.title || a.title !== m.title) return false;
+  if (a.artist && m.artist && a.artist !== m.artist) return false;
+  if (a.album && m.album && a.album !== m.album) return false;
+  m.art = a.data;
+  return true;
 }
 
 function paintMusic() {
@@ -330,6 +358,29 @@ function paintDsh() {
   });
 }
 
+function paintHealth() {
+  const labels = { media: '音乐', display: '显示', wechat: '微信', game: '游戏守卫' };
+  const entries = Object.keys(state.health).map((module) => Object.assign({ module }, state.health[module]));
+  const issues = entries.filter((h) => h.status === 'warn' || h.status === 'error');
+  const details = entries.map((h) => `${labels[h.module] || h.module}：${h.message || h.status}`).join('\n');
+  const box = $('menuHealth');
+  const indicator = $('healthDot');
+  if (!box || !indicator) return;
+  box.classList.toggle('warn', issues.some((h) => h.status === 'warn'));
+  box.classList.toggle('error', issues.some((h) => h.status === 'error'));
+  indicator.classList.toggle('show', issues.length > 0);
+  indicator.classList.toggle('error', issues.some((h) => h.status === 'error'));
+  if (issues.length) {
+    box.textContent = `${issues.length} 项需检查：${issues.map((h) => labels[h.module] || h.module).join('、')}`;
+  } else if (entries.length) {
+    box.textContent = '后台运行正常';
+  } else {
+    box.textContent = '后台自检中…';
+  }
+  box.title = details || '正在等待后台模块首次上报';
+  indicator.title = details;
+}
+
 function paintDisplay() {
   const d = state.display;
   const map = { internal: '仅主屏', clone: '复制', extend: '扩展', external: '仅外接' };
@@ -349,6 +400,13 @@ function paintClock() {
   if (s !== clockStr) { clockStr = s; $('clockText').textContent = s; }
 }
 setInterval(paintClock, 500);
+setInterval(() => {
+  const m = state.music;
+  if (!document.hidden && m.playing && m.dur > 0 && !state.seeking) {
+    m.pos = Math.min(m.dur, m.pos + 0.25);
+    paintProgress();
+  }
+}, 250);
 setInterval(reportHitRect, 250);
 // 保险：卡片开着但内容被 morphing 遮罩困住时，1 秒内强制恢复
 setInterval(() => {
@@ -408,6 +466,7 @@ window.addEventListener('pointermove', (e) => {
   if (state.drag.moved) {
     state.drag.active = true;
     state.drag.dx = dx;
+    invalidate();
   }
 });
 
@@ -421,6 +480,7 @@ function releaseDrag() {
   state.drag.dx = 0;
   if (!wasDrag) return;
   suppressClick = true;
+  invalidate();
   const hideP = Math.max(0, Math.min(1, (Math.abs(dx) - HIDE_START) / (HIDE_FULL - HIDE_START)));
   if (hideP >= 1) { hideIsland(); return; } // 拖到足够远：收缩隐藏
   if (hideP > 0) { state.drag.dir = dir; return; } // 收缩途中松手：从拖拽侧弹回
@@ -591,6 +651,7 @@ function reviveIsland() {
   state.hidden = false;
   state.phase = 'reveal';
   reportHitRect();
+  invalidate();
 }
 
 function mediaAction(a) {
@@ -691,17 +752,24 @@ $('volTrack').addEventListener('click', (e) => e.stopPropagation());
 /* ---------------- ipc data ---------------- */
 api.on('media', (m) => {
   const prevPlaying = state.music.playing;
+  const prevTrack = `${state.music.title || ''}|${state.music.artist || ''}|${state.music.album || ''}`;
+  const nextTrack = `${m.title || ''}|${m.artist || ''}|${m.album || ''}`;
+  const trackChanged = prevTrack !== nextTrack;
   state.music = Object.assign(state.music, {
     ok: !!m.ok,
     playing: !!m.playing,
     status: m.status || 'none',
     title: m.title || '',
     artist: m.artist || '',
+    album: m.album || '',
     pos: typeof m.pos === 'number' ? m.pos : state.music.pos,
     dur: typeof m.dur === 'number' ? m.dur : state.music.dur,
     vol: typeof m.vol === 'number' && m.vol >= 0 ? m.vol : state.music.vol,
   });
-  if (m.art) state.music.art = m.art;
+  // 切歌时先清掉上一首封面；新封面稍后经 art 事件补回，避免封面错配。
+  if (trackChanged) state.music.art = m.art || null;
+  else if (m.art) state.music.art = m.art;
+  applyPendingArt();
 
   // 隐藏时音乐开始播放：自动水滴弹出
   if (m.playing && !prevPlaying && state.hidden) reviveIsland();
@@ -745,9 +813,8 @@ api.on('display', (msg) => {
 
 api.on('art', (a) => {
   if (!a || !a.data) return;
-  const cur = (state.music.title || '').trim();
-  if (!cur || (a.title || '').trim() !== cur) return;
-  state.music.art = a.data;
+  state.pendingArt = { title: (a.title || '').trim(), artist: (a.artist || '').trim(), album: (a.album || '').trim(), data: a.data };
+  if (!applyPendingArt()) return;
   paintMusic();
   paintDot();
 });
@@ -781,6 +848,12 @@ islandEl.addEventListener('pointerleave', () => {
 });
 
 
+api.on('health', (h) => {
+  if (!h || !h.module) return;
+  state.health[h.module] = { status: h.status || 'ok', message: h.message || '' };
+  paintHealth();
+});
+
 /* 微信消息：wechat.ps1 用 UI 自动化读微信会话列表（微信 4.x 不发系统通知） */
 api.on('wechat', showNotifCard);
 
@@ -795,7 +868,8 @@ api.on('notif', (n) => {
 paintDsh();
 paintDisplay();
 paintMusic();
+paintHealth();
 applyView();
-requestAnimationFrame(frame);
+invalidate();
 api.displayCmd({ id: 900, c: 'list' });
 api.log('renderer ready');

@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, screen, ipcMain, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, screen, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -8,7 +8,7 @@ const ROOT = path.join(__dirname, '..');
 const BRIDGE = path.join(ROOT, '.bridge');
 const BOOTLOG = path.join(BRIDGE, 'boot.log');
 function b(s) { try { fs.appendFileSync(BOOTLOG, new Date().toISOString() + ' ' + s + '\n'); } catch (_) {} }
-b('main.js loaded');
+b('main.js loaded v5.5.0');
 process.on('uncaughtException', (e) => b('uncaught ' + (e && e.stack || e)));
 process.on('unhandledRejection', (e) => b('unhandled ' + (e && e.stack || e)));
 const WIN_W = 780;
@@ -24,7 +24,13 @@ try { fs.unlinkSync(path.join(BRIDGE, 'stop.flag')); } catch (e) {}
 
 let win = null;
 let seq = 0;
+let anchorDisplayId = null;
+let hitInside = null;
+let lastArtPayload = null;
 const children = [];
+const healthCache = new Map();
+const sidecarSeen = new Map();
+const startedAt = Date.now();
 
 function log(...a) {
   try {
@@ -36,14 +42,63 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function createWindow() {
-  const d = screen.getPrimaryDisplay();
+function sendHealth(module, status, message) {
+  if (!module) return;
+  const value = { module, status: status || 'ok', message: message || '' };
+  const key = JSON.stringify(value);
+  if (healthCache.get(module) === key) return;
+  healthCache.set(module, key);
+  send('health', value);
+}
+
+function noteSidecar(module) {
+  sidecarSeen.set(module, Date.now());
+}
+
+function boundsForDisplay(d) {
   const wa = d.workArea;
-  win = new BrowserWindow({
+  return {
+    x: Math.round(Math.max(wa.x, Math.min(wa.x + (wa.width - WIN_W) / 2, wa.x + wa.width - WIN_W))),
+    y: Math.round(wa.y),
     width: WIN_W,
     height: WIN_H,
-    x: Math.round(wa.x + (wa.width - WIN_W) / 2),
-    y: Math.round(wa.y),
+  };
+}
+
+function sameBounds(a, b) {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function placeWindowOnDisplay(d) {
+  if (!win || win.isDestroyed() || !d) return;
+  anchorDisplayId = d.id;
+  const next = boundsForDisplay(d);
+  if (!sameBounds(win.getBounds(), next)) {
+    win.setBounds(next);
+    hitInside = null;
+    win.setIgnoreMouseEvents(true, { forward: true });
+    log('window moved to display', d.id, 'scale', d.scaleFactor, JSON.stringify(next));
+  }
+}
+
+function ensureWindowPlacement(useCursor) {
+  if (!win || win.isDestroyed()) return;
+  const displays = screen.getAllDisplays();
+  let d = useCursor ? null : displays.find((item) => item.id === anchorDisplayId);
+  if (!d) d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  if (!d) d = screen.getPrimaryDisplay();
+  placeWindowOnDisplay(d);
+}
+
+function createWindow() {
+  const d = screen.getPrimaryDisplay();
+  const initial = boundsForDisplay(d);
+  anchorDisplayId = d.id;
+  win = new BrowserWindow({
+    width: initial.width,
+    height: initial.height,
+    x: initial.x,
+    y: initial.y,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -61,7 +116,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      backgroundThrottling: false,
+      backgroundThrottling: true,
       spellcheck: false,
     },
   });
@@ -81,11 +136,17 @@ function createWindow() {
     win.showInactive();
     log('window shown', JSON.stringify(win.getBounds()));
   });
+  win.webContents.on('did-finish-load', () => {
+    // 页面热重载后立即恢复封面和模块状态，不再等封面助手下一次触碰文件。
+    if (lastArtPayload) send('art', lastArtPayload);
+    healthCache.forEach((key) => send('health', JSON.parse(key)));
+  });
   // 渲染进程如果崩了，窗口会变成一整块黑；自动 reload 一次兜底
   win.webContents.on('render-process-gone', (_e, details) => {
     log('renderer gone', details && details.reason);
     setTimeout(() => { try { if (win && !win.isDestroyed()) win.reload(); } catch (e) {} }, 600);
-  });  win.on('closed', () => { win = null; });
+  });
+  win.on('closed', () => { win = null; });
 }
 
 function writeCmd(obj) {
@@ -97,72 +158,50 @@ function writeCmd(obj) {
 /* ---------------- sidecars ---------------- */
 /* media.ps1 / display.ps1 are started by 启动灵动岛.cmd as siblings of electron
    (children of electron cannot enumerate other processes), and talk back by
-   appending JSON lines to files under .bridge/. */
+   appending JSON lines to files under .bridge/.
+   V5.5 uses one directory watcher plus a 1-second fallback instead of three
+   60 ms stat loops. Truncation/rotation remains safe because offsets are reset. */
+const jsonlTails = new Map();
 
-function tailJsonl(file, onLine) {
-  let offset = 0;
-  let rest = '';
-  setInterval(() => {
+function readJsonlTail(tail) {
+  if (tail.reading) return;
+  tail.reading = true;
+  try {
     let st;
-    try { st = fs.statSync(file); } catch (e) { return; }
-    if (st.size < offset) { offset = 0; rest = ''; }
-    if (st.size === offset) return;
+    try { st = fs.statSync(tail.file); } catch (e) { return; }
+    if (st.size < tail.offset) { tail.offset = 0; tail.rest = ''; }
+    if (st.size === tail.offset) return;
+    const fd = fs.openSync(tail.file, 'r');
     try {
-      const fd = fs.openSync(file, 'r');
-      const len = st.size - offset;
+      const len = st.size - tail.offset;
       const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, offset);
-      fs.closeSync(fd);
-      offset = st.size;
-      const text = rest + buf.toString('utf8');
+      fs.readSync(fd, buf, 0, len, tail.offset);
+      tail.offset = st.size;
+      const text = tail.rest + buf.toString('utf8');
       const parts = text.split('\n');
-      rest = parts.pop() || '';
+      tail.rest = parts.pop() || '';
       for (const p of parts) {
         const line = p.trim();
         if (!line) continue;
-        try { onLine(JSON.parse(line)); } catch (e) { log('tail bad json', line.slice(0, 100)); }
+        try { tail.onLine(JSON.parse(line)); } catch (e) { log('tail bad json', path.basename(tail.file), line.slice(0, 100)); }
       }
-    } catch (e) { log('tail fail', e.message); }
-  }, 60);
+    } finally { fs.closeSync(fd); }
+  } catch (e) {
+    log('tail fail', path.basename(tail.file), e.message);
+  } finally {
+    tail.reading = false;
+  }
 }
 
-const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+function scheduleJsonlTail(tail) {
+  if (tail.timer) return;
+  tail.timer = setTimeout(() => { tail.timer = null; readJsonlTail(tail); }, 12);
+}
 
-let notifChild = null;
-
-function startNotif() {
-  const script = path.join(__dirname, '..', 'agent', 'notif.cjs');
-  if (!fs.existsSync(script)) { log('notif sidecar missing'); return; }
-  const TMPDIR = path.join(ROOT, '.tmp');
-  try { fs.mkdirSync(TMPDIR, { recursive: true }); } catch (e) {}
-  const child = spawn(process.execPath, [script], {
-    cwd: ROOT,
-    env: Object.assign({}, process.env, { TEMP: TMPDIR, TMP: TMPDIR, ELECTRON_RUN_AS_NODE: '1' }),
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  notifChild = child;
-  let buf = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => {
-    buf += chunk;
-    let idx;
-    while ((idx = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, idx).trim();
-      buf = buf.slice(idx + 1);
-      if (!line) continue;
-      try {
-        const msg = JSON.parse(line);
-        if (msg.t === 'notif') send('notif', msg);
-      } catch (e) { log('notif bad json'); }
-    }
-  });
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (d) => log('notif ERR', String(d).trim().slice(0, 200)));
-  child.on('exit', (code) => {
-    log('notif exited', code);
-    if (!app.isQuiting) setTimeout(startNotif, 2000);
-  });
+function tailJsonl(file, onLine) {
+  const tail = { file, onLine, offset: 0, rest: '', timer: null, reading: false };
+  jsonlTails.set(path.basename(file), tail);
+  scheduleJsonlTail(tail);
 }
 
 let artMtime = 0;
@@ -173,30 +212,110 @@ function pollArt() {
     if (st.mtimeMs === artMtime) return;
     artMtime = st.mtimeMs;
     const j = JSON.parse(fs.readFileSync(f, 'utf8'));
-    if (j && j.data && j.key) send('art', { key: j.key, title: j.title, data: j.data });
+    if (j && j.data && j.key) {
+      lastArtPayload = { key: j.key, title: j.title, artist: j.artist, album: j.album, data: j.data };
+      send('art', lastArtPayload);
+    }
   } catch (e) {}
 }
 
-function startSidecars() {  tailJsonl(path.join(BRIDGE, 'media.jsonl'), (msg) => {
-    if (msg.t === 'media') send('media', msg); else if (msg.t === 'dsh') send('dsh', msg);
+let gameStateMtime = 0;
+function pollGameHealth() {
+  const f = path.join(BRIDGE, 'game-state.json');
+  try {
+    const st = fs.statSync(f);
+    if (st.mtimeMs === gameStateMtime) return;
+    gameStateMtime = st.mtimeMs;
+    const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+    noteSidecar('game');
+    if (j.error) sendHealth('game', 'warn', String(j.error));
+    else sendHealth('game', 'ok', `游戏守卫正常 · ${Number(j.roots) || 0} 个游戏库`);
+  } catch (e) {}
+}
+
+function startBridgeWatch() {
+  try {
+    fs.watch(BRIDGE, (_event, filename) => {
+      const name = filename && filename.toString();
+      if (!name) return;
+      const tail = jsonlTails.get(name);
+      if (tail) scheduleJsonlTail(tail);
+      else if (name === 'art.json') pollArt();
+      else if (name === 'game-state.json') pollGameHealth();
+    });
+  } catch (e) { log('bridge watch fail', e.message); }
+  // 文件在轮替或被杀毒软件拦截时，低频兜底仍能让事件流恢复。
+  setInterval(() => {
+    jsonlTails.forEach(scheduleJsonlTail);
+    pollArt();
+    pollGameHealth();
+  }, 1000);
+  setInterval(() => {
+    if (Date.now() - startedAt < 20000) return;
+    for (const module of ['media', 'display', 'wechat', 'game']) {
+      if (!sidecarSeen.has(module)) sendHealth(module, 'error', '后台未响应，请查看 .bridge 日志');
+    }
+  }, 5000);
+}
+
+function startSidecars() {
+  tailJsonl(path.join(BRIDGE, 'media.jsonl'), (msg) => {
+    noteSidecar('media');
+    if (msg.t === 'media') { send('media', msg); sendHealth('media', 'ok', '媒体后台正常'); }
+    else if (msg.t === 'dsh') send('dsh', msg);
     else if (msg.t === 'click') onGlobalClick(msg.x, msg.y);
-    else if (msg.t === 'error') log('media error', msg.where, msg.msg);
+    else if (msg.t === 'ready') sendHealth('media', 'ok', '媒体后台正常');
+    else if (msg.t === 'error') {
+      log('media error', msg.where, msg.msg);
+      sendHealth('media', 'warn', `媒体模块：${msg.msg || msg.where || '读取失败'}`);
+    }
   });
-  tailJsonl(path.join(BRIDGE, 'display.jsonl'), (msg) => send('display', msg));
+  tailJsonl(path.join(BRIDGE, 'display.jsonl'), (msg) => {
+    noteSidecar('display');
+    if (msg.t === 'error') {
+      log('display error', msg.error || '');
+      sendHealth('display', 'warn', msg.error || '显示模块读取失败');
+    } else {
+      if (['ready', 'change', 'list', 'setMode', 'ping'].includes(msg.t)) sendHealth('display', 'ok', '显示模块正常');
+      send('display', msg);
+    }
+  });
   // 微信消息：wechat.ps1（启动器拉起的兄弟进程）用 UI 自动化读微信会话列表，
   // 新消息写成 JSON 行；微信 4.x 不投递系统通知，所以不用 notif.cjs。
   tailJsonl(path.join(BRIDGE, 'wechat.jsonl'), (msg) => {
+    noteSidecar('wechat');
     if (msg && msg.t === 'wechat') send('wechat', msg);
-    else if (msg && msg.t === 'error') log('wechat error', msg.msg);
+    else if (msg && msg.t === 'health') sendHealth(msg.module || 'wechat', msg.status, msg.message);
+    else if (msg && msg.t === 'ready') sendHealth('wechat', 'starting', '正在检测微信窗口');
+    else if (msg && msg.t === 'error') {
+      log('wechat error', msg.msg);
+      sendHealth('wechat', 'warn', msg.msg || '微信读取失败');
+    }
   });
-  setInterval(pollArt, 500);
+  startBridgeWatch();
+  pollArt();
+  pollGameHealth();
 }
 
 function onGlobalClick(sx, sy) {
   if (!win || win.isDestroyed()) return;
   const b = win.getBounds();
-  const scale = screen.getPrimaryDisplay().scaleFactor || 1;
-  send('global-click', { x: Math.round(sx / scale - b.x), y: Math.round(sy / scale - b.y) });
+  let p = { x: Number(sx), y: Number(sy) };
+  // GetCursorPos/System.Windows.Forms 返回物理像素；混合 DPI 下必须先转 DIP，
+  // 不能再固定除以主屏 scaleFactor。
+  try {
+    if (typeof screen.screenToDipPoint === 'function') p = screen.screenToDipPoint(p);
+    else {
+      const d = screen.getAllDisplays().find((item) => {
+        const s = item.scaleFactor || 1;
+        const r = item.bounds;
+        return p.x >= r.x * s && p.x < (r.x + r.width) * s && p.y >= r.y * s && p.y < (r.y + r.height) * s;
+      }) || screen.getPrimaryDisplay();
+      const scale = d.scaleFactor || 1;
+      p = { x: p.x / scale, y: p.y / scale };
+    }
+  } catch (e) { log('dip conversion fail', e.message); }
+  send('global-click', { x: Math.round(p.x - b.x), y: Math.round(p.y - b.y) });
 }
 
 /* ---------------- ipc ---------------- */
@@ -207,16 +326,15 @@ function onGlobalClick(sx, sy) {
 /* 隐藏唤醒：渲染器报告原位矩形后，主进程轮询鼠标位置，
    在原位停留满 1 秒即通知渲染器水滴式出现。 */
 /* 鼠标穿透：窗口是固定大尺寸的，只有岛/小圆所在的那块矩形吃鼠标，
-   其余透明区域把点击让给下面的程序。用主进程轮询光标位置来判断，
-   不依赖 Chromium 的 forward 转发（那个在透明窗口里经常收不到事件）。 */
+   其余透明区域把点击让给下面的程序。V5.5 按交互状态自适应 32/50/200ms，
+   不再常驻 8ms（125Hz）轮询。 */
 let hitRect = null;
 let hitHold = false;
-let hitInside = null;
 let hitHoldAt = 0;
 let lastHoldLogged = false;
 ipcMain.on('hit-rect', (_e, r) => {
   if (!r) return;
-  hitRect = { x: r.x, y: r.y, w: r.w, h: r.h };
+  hitRect = { x: Number(r.x) || 0, y: Number(r.y) || 0, w: Math.max(0, Number(r.w) || 0), h: Math.max(0, Number(r.h) || 0) };
   hitHold = !!r.hold;
   if (hitHold) hitHoldAt = Date.now();
   if (hitHold !== lastHoldLogged) {
@@ -229,43 +347,50 @@ ipcMain.on('hit-rect', (_e, r) => {
 function startHitWatch() {
   if (!win || win.isDestroyed()) return;
   win.setIgnoreMouseEvents(true, { forward: true });
-  setInterval(() => {
-    if (!win || win.isDestroyed() || !hitRect) return;
-    // 拖拽期间渲染器每 250ms 重发 hold:true 续期；一旦停止续期（渲染器死了）
-    // 2 秒后自动解除穿透锁，避免整块透明区域变成永久点击死区
-    if (hitHold && Date.now() - hitHoldAt > 2000) hitHold = false;
-    if (hitHold) {
-      if (hitInside !== true) { hitInside = true; win.setIgnoreMouseEvents(false); }
-      return;
-    }
-    const b = win.getBounds();
-    const p = screen.getCursorScreenPoint(); // 已是 DIP，跟窗口 bounds 同一坐标系
-    const cx = p.x - b.x;
-    const cy = p.y - b.y;
-    const M = 2;
-    const inside = cx >= hitRect.x - M && cx <= hitRect.x + hitRect.w + M &&
-                   cy >= hitRect.y - M && cy <= hitRect.y + hitRect.h + M;
-    if (inside !== hitInside) {
-      hitInside = inside;
-      win.setIgnoreMouseEvents(!inside, { forward: true });
-    }
-  }, 8);
+  function tick() {
+    let delay = 50;
+    try {
+      if (!win || win.isDestroyed()) return;
+      if (!hitRect) { delay = 250; }
+      else if (hitRect.w === 0 || hitRect.h === 0) {
+        // 岛已隐藏，唤醒由 reviveWatch 负责；这里只需等待下一次状态上报。
+        if (hitInside !== false) { hitInside = false; win.setIgnoreMouseEvents(true, { forward: true }); }
+        delay = 200;
+      } else {
+        // 拖拽期间渲染器每 250ms 重发 hold:true 续期；一旦停止续期（渲染器死了）
+        // 2 秒后自动解除穿透锁，避免整块透明区域变成永久点击死区。
+        if (hitHold && Date.now() - hitHoldAt > 2000) hitHold = false;
+        if (hitHold) {
+          if (hitInside !== true) { hitInside = true; win.setIgnoreMouseEvents(false); }
+          delay = 50;
+        } else {
+          const b = win.getBounds();
+          const p = screen.getCursorScreenPoint(); // DIP，与窗口 bounds 同一坐标系
+          const cx = p.x - b.x;
+          const cy = p.y - b.y;
+          const M = 2;
+          const inside = cx >= hitRect.x - M && cx <= hitRect.x + hitRect.w + M &&
+                         cy >= hitRect.y - M && cy <= hitRect.y + hitRect.h + M;
+          if (inside !== hitInside) {
+            hitInside = inside;
+            win.setIgnoreMouseEvents(!inside, { forward: true });
+          }
+          delay = inside ? 32 : 50;
+        }
+      }
+    } catch (e) { delay = 100; }
+    setTimeout(tick, delay);
+  }
+  tick();
 }
 
 let reviveWatch = null;
-
 ipcMain.on('hide', (_e, rect) => {
   if (!win || win.isDestroyed()) return;
   if (reviveWatch) { clearInterval(reviveWatch); reviveWatch = null; }
   if (!rect || typeof rect.w !== 'number' || rect.w <= 0) return;
   const M = 14;
   const b = win.getBounds();
-  const zone = {
-    x: b.x + rect.x - M,
-    y: b.y + rect.y - M,
-    x2: b.x + rect.x + rect.w + M,
-    y2: b.y + rect.y + rect.h + M,
-  };
   const rel = { x: rect.x - M, y: rect.y - M, w: rect.w + M * 2, h: rect.h + M * 2 };
   let dwell = 0;
   let last = 0;
@@ -308,21 +433,15 @@ ipcMain.on('wechat-cmd', (_e, obj) => {
 ipcMain.on('quit', () => {
   app.isQuiting = true;
   try { fs.writeFileSync(path.join(BRIDGE, 'stop.flag'), '1'); } catch (e) {}
-  if (notifChild) { try { notifChild.kill(); } catch (_) {} }
   app.quit();
 });
 
-ipcMain.on('recenter', () => {
-  const d = screen.getPrimaryDisplay();
-  const wa = d.workArea;
-  win.setBounds({ x: Math.round(wa.x + (wa.width - WIN_W) / 2), y: Math.round(wa.y), width: WIN_W, height: WIN_H });
-});
-
+ipcMain.on('recenter', () => ensureWindowPlacement(true));
 ipcMain.on('log', (_e, s) => log('renderer', s));
 
 /* ---------------- lifecycle ---------------- */
-b('commands switches'); app.commandLine.appendSwitch('disable-renderer-backgrounding');
-app.commandLine.appendSwitch('disable-background-timer-throttling');
+b('commands switches');
+// V5.5 静止时停止 rAF，保留 Chromium 默认的后台节流，不再强制关闭。
 
 function isAlive(pid) { try { process.kill(pid, 0); return true; } catch (e) { return false; } }
 const LOCK = path.join(BRIDGE, 'island.lock');
@@ -339,17 +458,40 @@ if (!gotLock) {
 } else {
   process.on('exit', () => { try { fs.unlinkSync(LOCK); } catch (e) {} });
 
-  b('before whenReady'); app.whenReady().then(() => { b('whenReady fired');
-    b('creating window'); createWindow(); b('window created');
+  b('before whenReady');
+  app.whenReady().then(() => {
+    b('whenReady fired');
+    b('creating window');
+    createWindow();
+    b('window created');
     setTimeout(startSidecars, 250);
     startHitWatch();
 
-    screen.on('display-metrics-changed', () => {
-      if (!win) return;
-      const d = screen.getPrimaryDisplay();
-      const wa = d.workArea;
-      win.setBounds({ x: Math.round(wa.x + (wa.width - WIN_W) / 2), y: Math.round(wa.y), width: WIN_W, height: WIN_H });
-    });
+    screen.on('display-metrics-changed', () => ensureWindowPlacement(false));
+    screen.on('display-added', () => ensureWindowPlacement(false));
+    screen.on('display-removed', () => ensureWindowPlacement(true));
+
+    // 可选的本地冒烟测试：不启动 sidecar，只验证真实主进程和渲染层后自行退出。
+    const smokeMs = Math.max(0, Math.min(30000, Number(process.env.SUPER_ISLAND_SMOKE_MS) || 0));
+    if (smokeMs) {
+      setTimeout(async () => {
+        try {
+          if (win && !win.isDestroyed()) {
+            if (process.env.SUPER_ISLAND_SMOKE_MENU === '1') {
+              await win.webContents.executeJavaScript("document.getElementById('island').click()");
+              await new Promise((resolve) => setTimeout(resolve, 1600));
+            }
+            const image = await win.webContents.capturePage();
+            const smokeState = await win.webContents.executeJavaScript("({view: state.view, rafPending: rafId !== 0, springs: {w: S.w.x, wv: S.w.v, h: S.h.x, hv: S.h.v, stage: S.stage.x, stageV: S.stage.v}, drag: {active: state.drag.active, x: state.drag.springX, vx: state.drag.vx}, health: state.health})");
+            log('smoke state', JSON.stringify(smokeState));
+            fs.writeFileSync(path.join(BRIDGE, 'smoke.png'), image.toPNG());
+            log('smoke capture ok');
+          }
+        } catch (e) { log('smoke capture fail', e.message); }
+        app.isQuiting = true;
+        app.quit();
+      }, smokeMs);
+    }
   });
 
   // 只有持锁的实例才写 stop.flag：重复启动的第二个实例退出时不能把正在运行的岛关掉

@@ -31,8 +31,16 @@ function Write-Log {
 }
 
 $script:rootsCache = $null
+$script:rootsCfgStamp = ''
+$script:configError = ''
+$script:lastPollError = ''
 function Get-GameRoots {
-    if ($script:rootsCache) { return $script:rootsCache }
+    $cfgStamp = ''
+    try { if (Test-Path -LiteralPath $cfgPath) { $cfgStamp = [string](Get-Item -LiteralPath $cfgPath).LastWriteTimeUtc.Ticks } } catch { }
+    if ($script:rootsCache -and $cfgStamp -eq $script:rootsCfgStamp) { return $script:rootsCache }
+    $script:rootsCfgStamp = $cfgStamp
+    $script:configError = ''
+    $script:extraNames = @()
     $roots = New-Object System.Collections.Generic.List[string]
     $steam = $null
     try { $steam = (Get-ItemProperty -Path 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath } catch { }
@@ -59,7 +67,7 @@ function Get-GameRoots {
             $j = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
             foreach ($r in @($j.roots)) { if ($r) { $roots.Add([string]$r) } }
             $script:extraNames = @($j.names | Where-Object { $_ } | ForEach-Object { [string]$_ })
-        } catch { }
+        } catch { $script:configError = 'games.json 格式错误，额外游戏规则未加载' }
     }
     $script:rootsCache = @($roots | Select-Object -Unique)
     return $script:rootsCache
@@ -125,7 +133,8 @@ function Stop-Island {
             $_.CommandLine -like ("*" + $app + '\agent\media.ps1*') -or
             $_.CommandLine -like ("*" + $app + '\agent\display.ps1*') -or
             $_.CommandLine -like ("*" + $app + '\agent\wechat.ps1*') -or
-            $_.CommandLine -like ("*" + $app + '\agent\notif.cjs*')
+            $_.CommandLine -like ("*" + $app + '\agent\notif.cjs*') -or
+            ($_.Name -eq 'island-art.exe' -and $_.ExecutablePath -eq (Join-Path $app 'agent\art\dist\island-art.exe'))
         )
     })
     foreach ($p in $procs) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop } catch { } }
@@ -148,6 +157,7 @@ function Write-State {
             running   = $Running
             autoStopped = $AutoStopped
             roots     = @(Get-GameRoots).Count
+            error     = if ($script:configError) { $script:configError } elseif ($script:lastPollError) { $script:lastPollError } else { $null }
             scanProcs = if ($script:lastScan) { $script:lastScan.procs } else { 0 }
             cand      = if ($script:lastScan) { (@($script:lastScan.sample | Where-Object { $_ -match 'miHoYo|steamapps|Wuthering|Steam' }) -join ' | ') } else { '' }
         }
@@ -178,7 +188,14 @@ while ($true) {
 
     $game = $null
     $running = $false
-    try { $game = Find-RunningGame; $running = Test-IslandRunning } catch { Write-Log ('poll failed: ' + $_.Exception.Message) }
+    try {
+        $game = Find-RunningGame
+        $running = Test-IslandRunning
+        $script:lastPollError = ''
+    } catch {
+        $script:lastPollError = '游戏扫描失败：' + $_.Exception.Message
+        Write-Log ('poll failed: ' + $_.Exception.Message)
+    }
 
     if ($game -and $running -and -not $autoStopped) {
         Write-Log ("game detected: {0} ({1}) -> closing island" -f $game.name, $game.path)

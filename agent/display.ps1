@@ -1714,7 +1714,7 @@ while ($true) {
         $nextPollMs = $pollWatch.ElapsedMilliseconds + 1000
         try { Invoke-Poll } catch { Write-Log ('poll failed: ' + $_.Exception.Message) }
     }
-    Start-Sleep -Milliseconds 60
+    Start-Sleep -Milliseconds 100
 }
 
 exit 0

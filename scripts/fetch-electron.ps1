@@ -1,4 +1,4 @@
-# fetch-electron.ps1 -- download the Electron runtime used by launch.ps1.
+﻿# fetch-electron.ps1 -- download the Electron runtime used by launch.ps1.
 # Downloads Electron for win32-x64 from the npmmirror mirror and unpacks it into
 # <repo>\runtime-electron, keeping only the zh-CN / en-US / zh-TW language packs.
 param(
