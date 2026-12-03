@@ -15,7 +15,7 @@
 param([switch]$Probe)
 
 $ErrorActionPreference = 'Stop'
-$mutex = New-Object System.Threading.Mutex($false, 'Local\IslandGameWatch')
+$mutex = New-Object System.Threading.Mutex($false, 'Local\IslandGameWatchV6')
 if (-not $mutex.WaitOne(0)) { exit 0 }
 
 $app    = Split-Path $PSScriptRoot -Parent
@@ -24,6 +24,31 @@ if (-not (Test-Path $bridge)) { New-Item -ItemType Directory -Path $bridge -Forc
 $stopFlag  = Join-Path $bridge 'stop.flag'
 $statePath = Join-Path $bridge 'game-state.json'
 $cfgPath   = Join-Path $bridge 'games.json'
+$script:guardMode = 'quit'
+function Get-GuardSettings {
+    try {
+        $j = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $script:guardMode = if ([string]$j.mode -eq 'hide') { 'hide' } else { 'quit' }
+        return [pscustomobject]@{ mode=$script:guardMode; fullscreen=[bool]$j.fullscreenHide; restartDelay=[Math]::Max(2,[Math]::Min(60,[int]$j.restartDelay)) }
+    } catch { return [pscustomobject]@{ mode='quit'; fullscreen=$false; restartDelay=4 } }
+}
+$fullscreenCs = @'
+using System;
+using System.Runtime.InteropServices;
+public static class IslandFullscreen {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; }
+  [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int Size; public RECT Monitor; public RECT Work; public uint Flags; }
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h,uint f);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFO i);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+  public static string Active() {
+    try { var h=GetForegroundWindow();RECT r;if(!GetWindowRect(h,out r))return "";var m=MonitorFromWindow(h,2);var i=new MONITORINFO();i.Size=Marshal.SizeOf(typeof(MONITORINFO));if(!GetMonitorInfo(m,ref i))return "";if(r.L>i.Monitor.L+4||r.T>i.Monitor.T+4||r.R<i.Monitor.R-4||r.B<i.Monitor.B-4)return "";uint id;GetWindowThreadProcessId(h,out id);var p=System.Diagnostics.Process.GetProcessById((int)id);if(p.ProcessName=="explorer"||p.ProcessName=="electron")return "";return p.ProcessName; } catch { return ""; }
+  }
+}
+'@
+try { Add-Type -TypeDefinition $fullscreenCs -Language CSharp -ErrorAction Stop } catch { }
 
 function Write-Log {
     param([string]$Message)
@@ -37,6 +62,9 @@ $script:lastPollError = ''
 function Get-GameRoots {
     $cfgStamp = ''
     try { if (Test-Path -LiteralPath $cfgPath) { $cfgStamp = [string](Get-Item -LiteralPath $cfgPath).LastWriteTimeUtc.Ticks } } catch { }
+    # 自动扫描结果也参与缓存键，扫描完成后立刻生效
+    $autoPath = Join-Path $bridge 'games-auto.json'
+    try { if (Test-Path -LiteralPath $autoPath) { $cfgStamp += '|' + [string](Get-Item -LiteralPath $autoPath).LastWriteTimeUtc.Ticks } } catch { }
     if ($script:rootsCache -and $cfgStamp -eq $script:rootsCfgStamp) { return $script:rootsCache }
     $script:rootsCfgStamp = $cfgStamp
     $script:configError = ''
@@ -69,6 +97,15 @@ function Get-GameRoots {
             $script:extraNames = @($j.names | Where-Object { $_ } | ForEach-Object { [string]$_ })
         } catch { $script:configError = 'games.json 格式错误，额外游戏规则未加载' }
     }
+    # 自动扫描结果（安装器/侧车扫描写入）：目录 + 可执行名都并入规则
+    if (Test-Path -LiteralPath $autoPath) {
+        try {
+            $aj = Get-Content -LiteralPath $autoPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($r in @($aj.roots)) { if ($r) { $roots.Add([string]$r) } }
+            $autoNames = @($aj.names | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            if ($autoNames.Count) { $script:extraNames = @($script:extraNames + $autoNames | Select-Object -Unique) }
+        } catch { }
+    }
     $script:rootsCache = @($roots | Select-Object -Unique)
     return $script:rootsCache
 }
@@ -98,11 +135,16 @@ function Find-RunningGame {
     foreach ($p in $procs) {
         if ($ignoreExe -contains $p.ProcessName) { continue }
         if ($p.ProcessName -match $helperRegex) { continue }
-        # a real game owns a visible top-level window; helpers usually do not
-        if ([int64]$p.MainWindowHandle -eq 0) { continue }
+        # 有窗口的游戏优先；但不少游戏（独占全屏 / 反作弊子进程）MainWindowHandle 会是 0，
+        # 这种情况按"已知 exe 名"兜底，避免整场游戏都检测不到。
+        $hasWindow = ([int64]$p.MainWindowHandle -ne 0)
         $path = ''
-        try { $path = $p.Path } catch { continue }
-        if (-not $path) { continue }
+        try { $path = $p.Path } catch { }
+        if (-not $path) {
+            if ($names -contains $p.ProcessName) { return [pscustomobject]@{ pid = $p.Id; name = $p.ProcessName; path = '' } }
+            continue
+        }
+        if (-not $hasWindow -and -not ($names -contains [System.IO.Path]::GetFileNameWithoutExtension($path))) { continue }
         if ($script:lastScan.sample.Count -lt 40) { $script:lastScan.sample += ($p.ProcessName + '=' + $path) }
         foreach ($r in $roots) {
             if ($path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) {
@@ -147,7 +189,7 @@ function Start-Island {
 }
 
 function Write-State {
-    param($Game, [bool]$Running, [bool]$AutoStopped)
+    param($Game, [bool]$Running, [bool]$AutoStopped, [bool]$AutoHidden = $false, [string]$FullscreenApp = '')
     try {
         $o = @{
             ts        = (Get-Date).ToString('o')
@@ -156,6 +198,10 @@ function Write-State {
             pid       = if ($Game) { $Game.pid } else { 0 }
             running   = $Running
             autoStopped = $AutoStopped
+            autoHidden = $AutoHidden
+            mode      = $script:guardMode
+            fullscreenApp = $FullscreenApp
+            trigger   = if ($Game) { $Game.name + ' · ' + $Game.path } elseif ($AutoHidden -and $FullscreenApp) { '全屏窗口 · ' + $FullscreenApp } else { $null }
             roots     = @(Get-GameRoots).Count
             error     = if ($script:configError) { $script:configError } elseif ($script:lastPollError) { $script:lastPollError } else { $null }
             scanProcs = if ($script:lastScan) { $script:lastScan.procs } else { 0 }
@@ -179,7 +225,21 @@ if ($Probe) {
 }
 
 Write-Log ('start roots=' + (@(Get-GameRoots).Count))
+# 首次启动 / 扫描结果超过 7 天：后台自动扫描一次（不阻塞游戏守卫）
+try {
+    $autoFile = Join-Path $bridge 'games-auto.json'
+    $stale = $true
+    if (Test-Path -LiteralPath $autoFile) {
+        $age = ((Get-Date) - (Get-Item -LiteralPath $autoFile).LastWriteTime).TotalDays
+        if ($age -lt 7) { $stale = $false }
+    }
+    if ($stale) {
+        Write-Log 'auto scan: no games-auto.json or older than 7 days'
+        Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',(Join-Path $app 'agent\game-scan.ps1')) -WindowStyle Hidden
+    }
+} catch { }
 $autoStopped = $false
+$autoHidden = $false
 $idleSince = Get-Date
 
 while ($true) {
@@ -197,10 +257,26 @@ while ($true) {
         Write-Log ('poll failed: ' + $_.Exception.Message)
     }
 
+    $guard = Get-GuardSettings
+    $fullscreenApp = ''
+    if ($guard.fullscreen -and -not $game) { $fullscreenApp = [IslandFullscreen]::Active() }
+    $hideOnly = ($guard.mode -eq 'hide') -or (-not $game -and $fullscreenApp)
+    if ($hideOnly) {
+        if (($game -or $fullscreenApp) -and $running) { $autoHidden = $true }
+        elseif (-not $game -and -not $fullscreenApp) {
+            if ($autoHidden) { Start-Sleep -Seconds $guard.restartDelay }
+            $autoHidden = $false
+        }
+        Write-State $game $running $false $autoHidden $fullscreenApp
+        Start-Sleep -Seconds 2
+        continue
+    }
+
     if ($game -and $running -and -not $autoStopped) {
         Write-Log ("game detected: {0} ({1}) -> closing island" -f $game.name, $game.path)
         try { Stop-Island } catch { Write-Log ('stop failed: ' + $_.Exception.Message) }
         $autoStopped = $true
+        $autoHidden = $false
         Write-State $game $false $true
         Start-Sleep -Seconds 2
         continue
@@ -208,7 +284,7 @@ while ($true) {
 
     if (-not $game -and $autoStopped) {
         # hysteresis: make sure the game really closed before relaunching
-        Start-Sleep -Seconds 2
+        Start-Sleep -Seconds $guard.restartDelay
         $game2 = $null
         try { $game2 = Find-RunningGame } catch { }
         if (-not $game2) {

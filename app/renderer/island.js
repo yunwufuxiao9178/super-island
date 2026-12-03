@@ -31,7 +31,8 @@ const GEO = {
   clock: { w: 96, h: 32, r: 16 },
   lamps: { w: 118, h: 32, r: 16 },
   musicMini: { w: 178, h: 32, r: 16 },
-  menu: { w: 236, h: 190, r: 28 },
+  menu: { w: 206, h: 186, r: 26 },
+  menuFull: { w: 216, h: 336, r: 26 },
   musicCard: { w: 340, h: 172, r: 30 },
   displayCard: { w: 340, h: 178, r: 30 },
   notifCard: { w: 340, h: 74, r: 24 },
@@ -93,8 +94,8 @@ function baseView() {
   return state.dsh === 'idle' ? 'clock' : 'lamps';
 }
 function currentView() {
-  if (state.view === 'menu' || state.view === 'musicCard' || state.view === 'displayCard' ||
-      state.view === 'notifCard') return state.view;
+  if (state.view === 'menu' || state.view === 'menuFull' || state.view === 'musicCard' ||
+      state.view === 'displayCard' || state.view === 'notifCard') return state.view;
   return baseView();
 }
 
@@ -102,14 +103,38 @@ function applyView() {
   const v = currentView();
   islandEl.dataset.view = v;
   const g = GEO[v] || GEO.clock;
-  S.w.k = 330; S.w.d = 30;
+  const motion = window.__motionScale == null ? 1 : window.__motionScale;
   // dot visibility
   const showDot = state.secondary && !isCardOpen();
   const prevView = lastAppliedView;
   if (v !== lastAppliedView) {
     lastAppliedView = v;
-    // 音乐卡片自己带淡入，不要再套换形遮罩（否则会露出「空卡片」）
+    // 弹簧参数只在视图真的变了的时候重置。以前每次 applyView 都重置，
+    // 收起动画途中来一次重复的关卡片（侧车会重放全局点击）就会把快弹
+    // 打回慢弹，看起来就是主岛抖 1-3 下。
+    S.w.k = motion === 0 ? 100000 : 330 * motion; S.w.d = motion === 0 ? 600 : 30 * Math.sqrt(motion);
+    S.h.k = motion === 0 ? 100000 : 330 * motion; S.h.d = motion === 0 ? 600 : 30 * Math.sqrt(motion);
+    S.r.k = motion === 0 ? 100000 : 330 * motion; S.r.d = motion === 0 ? 600 : 30 * Math.sqrt(motion);
+    // 音乐卡片自己带淡入，不要再套换形遮罩（否则会露出「空卡片」）。
+    const nextG = GEO[v] || GEO.clock;
+    const prevG = GEO[prevView] || GEO.clock;
+    const growing = nextG.w * nextG.h >= prevG.w * prevG.h;
     if (v !== 'musicCard' && prevView !== 'musicCard') islandEl.classList.add('morphing');
+    // 收起时不做换形遮罩，直接瞬时切换内容：让新内容被收缩的岛体"裹"进去，
+    // 避免先出现一整块空白黑矩形再缩小（那一下就是用户说的抽动）。
+    if (!growing) {
+      islandEl.classList.remove('morphing');
+      islandEl.classList.add('instant');
+      clearTimeout(instantTimer);
+      instantTimer = setTimeout(() => islandEl.classList.remove('instant'), 320);
+      S.w.k = S.h.k = S.r.k = 600 * (motion || 1);
+      S.w.d = S.h.d = S.r.d = 40;
+      clearTimeout(closeBurstTimer);
+      closeBurstTimer = setTimeout(() => {
+        S.w.k = S.h.k = S.r.k = 330 * (window.__motionScale == null ? 1 : window.__motionScale);
+        S.w.d = S.h.d = S.r.d = 30 * Math.sqrt(window.__motionScale == null ? 1 : window.__motionScale);
+      }, 560);
+    }
     if (v === 'musicCard' || prevView === 'musicCard') {
       // 动态模糊：点击瞬间整岛模糊，随卡片展开逐步减弱到 0（完全展开前消失），
       // 不再用 460ms 后"啪"一下清掉。
@@ -122,7 +147,7 @@ function applyView() {
       morphBlurTimer = setTimeout(() => { islandEl.style.filter = ''; islandEl.style.transition = ''; }, 520);
     }
     clearTimeout(morphTimer);
-    morphTimer = setTimeout(() => islandEl.classList.remove('morphing'), 150);
+    morphTimer = setTimeout(() => islandEl.classList.remove('morphing'), growing ? 150 : 80);
   }
   // 窗口尺寸固定不变：不再随岛体缩放调整窗口，根除窗口重设大小时
   // 「一两帧内容不居中」的抖动，也让拖动有足够空间不被裁切。
@@ -130,12 +155,14 @@ function applyView() {
   dot.classList.toggle('left', state.secondary === 'clock');
   paintDot();
   paintHealth();
+  positionHealthDot();
   reportHitRect();
   invalidate();
 }
 
 function isCardOpen() {
-  return state.view === 'menu' || state.view === 'musicCard' || state.view === 'displayCard' || state.view === 'notifCard';
+  return state.view === 'menu' || state.view === 'menuFull' || state.view === 'musicCard' ||
+         state.view === 'displayCard' || state.view === 'notifCard';
 }
 
 function setView(v) {
@@ -145,15 +172,18 @@ function setView(v) {
 
 /* ---------------- frame loop ---------------- */
 let lastT = performance.now();
+let lastFrameAt = 0;
 let lastBoxKey = '';
 let lastRect = { x: 0, y: 0, w: 0, h: 0 };
 let lastAppliedView = '';
 let morphTimer = 0;
 let morphBlurTimer = 0;
+let closeBurstTimer = 0;
+let instantTimer = 0;
 let lastHitFrame = 0;
 let rafId = 0;
 
-/* V5.5：静止时不保留 60fps 的空转 rAF。状态变化/拖拽/弹簧动画调用
+/* V5.1：静止时不保留 60fps 的空转 rAF。状态变化/拖拽/弹簧动画调用
    invalidate()，弹簧停稳后自动停帧；音乐进度由下面的 250ms 低频计时器推进。 */
 function invalidate() {
   if (rafId) return;
@@ -166,7 +196,12 @@ function springActive(s, target) {
 
 function frame(now) {
   rafId = 0;
-  const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
+  // 240Hz 屏上 rAF 会以 240fps 跑，弹簧动画按 60fps 算完全够用；
+  // 限一下帧率，点开/收起时的 CPU 峰值能降一大截。
+  if (now - lastFrameAt < 15) { rafId = requestAnimationFrame(frame); return; }
+  const step = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
+  lastFrameAt = now;
+  const dt = step;
   lastT = now;
 
 
@@ -310,6 +345,7 @@ function reportHitRect() {
     try { api.hitRect({ x: 0, y: 0, w: 0, h: 0, hold: false }); } catch (e) {}
     return;
   }
+  positionHealthDot();
   const ir = islandEl.getBoundingClientRect();
   let x = ir.left, y = ir.top, w = ir.width, h = ir.height;
   if (state.secondary && dot.classList.contains('show')) {
@@ -351,11 +387,24 @@ function paintDot() {
 }
 function paintDsh() {
   islandEl.classList.toggle('running', state.dsh !== 'idle');
-  const names = ['red', 'amber', 'green'];
   const map = { fail: 0, wait: 1, run: 2 };
   document.querySelectorAll('.lamp').forEach((el, i) => {
     el.classList.toggle('active', state.dsh !== 'idle' && map[state.dsh] === i);
   });
+}
+
+/* 状态指示灯落在音乐小圆的位置：小圆不在时占小圆的位置，小圆在时往右让开 */
+function positionHealthDot() {
+  const ind = $('healthDot');
+  if (!ind) return;
+  const dr = dot.getBoundingClientRect();
+  const rr = row.getBoundingClientRect();
+  if (!dr.width || !rr.width) return;
+  let cx = dr.left - rr.left + dr.width / 2;
+  const cy = dr.top - rr.top + dr.height / 2;
+  if (dot.classList.contains('show')) cx += dr.width / 2 + 6;
+  ind.style.left = cx.toFixed(1) + 'px';
+  ind.style.top = cy.toFixed(1) + 'px';
 }
 
 function paintHealth() {
@@ -496,7 +545,7 @@ window.addEventListener('pointercancel', releaseDrag);
 function handleIslandClick(t) {
   if (suppressClick) { suppressClick = false; return; }
   const menuRow = t && t.closest && t.closest('.menu-row');
-  if (currentView() === 'menu' && menuRow) { doMenu(menuRow.dataset.act); return; }
+  if ((currentView() === 'menu' || currentView() === 'menuFull') && menuRow) { doMenu(menuRow.dataset.act); return; }
   const dcb = t && t.closest && t.closest('.dc-btn');
   if (currentView() === 'displayCard' && dcb) { setDisplayMode(dcb.dataset.mode); return; }
   const mc = t && t.closest && t.closest('[data-mc]');
@@ -555,6 +604,9 @@ function openCard(v) {
 }
 
 function closeCard() {
+  // 侧车会把每一次全局点击都重放过来，重复的"关闭"不能再次触发换形动画，
+  // 否则收起途中被打断，表现为主岛来回抖。
+  if (!isCardOpen()) return;
   const was = state.view;
   state.view = baseView();
   applyView();
@@ -827,7 +879,7 @@ function showNotifCard(n) {
   if (/\[(图片|image)\]/i.test(text)) text = '[图片]';
   else if (/\[(语音|voice|audio)\]/i.test(text)) text = '[语音]';
   state.notifChat = chat || null;
-  api.log('wechat card chat=' + chat + ' body=' + text.slice(0, 40));
+  // 隐私：调试日志不记录会话名或消息正文。
   $('ntText').textContent = text;
   $('ntApp').textContent = chat ? '微信 · ' + chat : '微信';
   const t = new Date();

@@ -4,7 +4,7 @@
 # Must run on Windows PowerShell 5.1 (powershell.exe), no modules, no admin rights.
 
 $ErrorActionPreference = 'Stop'
-$mutex = New-Object System.Threading.Mutex($false, 'Local\IslandDisplaySidecar')
+$mutex = New-Object System.Threading.Mutex($false, 'Local\IslandDisplaySidecarV6')
 if (-not $mutex.WaitOne(0)) { exit 0 }
 
 $script:Out = $null
@@ -1691,7 +1691,8 @@ try {
     if (Test-Path $cmdFile) { $script:LastCmdStamp = (Get-Item -LiteralPath $cmdFile -ErrorAction Stop).LastWriteTimeUtc }
 } catch { }
 $pollWatch = [System.Diagnostics.Stopwatch]::StartNew()
-$nextPollMs = 1000
+$nextPollMs = 3000
+$nextHeartbeatMs = 10000
 
 $stopFlag = Join-Path $bridgeDir 'stop.flag'
 while ($true) {
@@ -1711,8 +1712,12 @@ while ($true) {
     catch { }
 
     if ($pollWatch.ElapsedMilliseconds -ge $nextPollMs) {
-        $nextPollMs = $pollWatch.ElapsedMilliseconds + 1000
+        $nextPollMs = $pollWatch.ElapsedMilliseconds + 3000
         try { Invoke-Poll } catch { Write-Log ('poll failed: ' + $_.Exception.Message) }
+    }
+    if ($pollWatch.ElapsedMilliseconds -ge $nextHeartbeatMs) {
+        $nextHeartbeatMs = $pollWatch.ElapsedMilliseconds + 10000
+        Write-ProtocolObject @{ t = 'ping'; ts = (Get-Date).ToString('o') }
     }
     Start-Sleep -Milliseconds 100
 }

@@ -1,4 +1,4 @@
-# Build the SMTC cover helper with Windows SDK metadata + .NET Framework 4.8.
+﻿# Build the SMTC cover helper with Windows SDK metadata + .NET Framework 4.8.
 # No dotnet SDK or admin rights are required. If no Windows SDK is installed,
 # ISLAND_ART_WINMD_DIR may point to Microsoft.Windows.SDK.Contracts metadata.
 $ErrorActionPreference = 'Stop'

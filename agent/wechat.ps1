@@ -14,7 +14,7 @@
 param([switch]$Dump)
 
 $ErrorActionPreference = 'Stop'
-$mutex = New-Object System.Threading.Mutex($false, 'Local\IslandWeChatSidecar')
+$mutex = New-Object System.Threading.Mutex($false, 'Local\IslandWeChatSidecarV6')
 if (-not $mutex.WaitOne(0)) { exit 0 }
 
 $appDir    = Split-Path $PSScriptRoot -Parent
@@ -284,6 +284,7 @@ Emit-Health -Status 'starting' -Message '正在检测微信窗口'
 $startedAt = Get-Date
 $seenRows = 0
 $idleLogged = $false
+$heartbeatAt = Get-Date
 
 while ($true) {
     if (Test-Path -LiteralPath $stopFlag) { break }
@@ -316,7 +317,7 @@ while ($true) {
         }
         if ($baseline) { $baseline = $false; Write-Log 'baseline taken' }
         $seenRows = $rows.Count
-        # V5.5：只有未读数或摘要真正变化才写状态文件，不再每轮重复写盘。
+        # V5.1：只有未读数或摘要真正变化才写状态文件，不再每轮重复写盘。
         if ($stateDirty) { Save-State }
     } elseif ($script:lastReadError) {
         $msg = [string]$script:lastReadError
@@ -326,6 +327,9 @@ while ($true) {
         $wxRunning = @(Get-Process -Name Weixin, WeChat -ErrorAction SilentlyContinue).Count -gt 0
         if (-not $wxRunning) {
             Emit-Health -Status 'idle' -Message '微信未运行，提醒待命'
+        } elseif ($state.Count -gt 0) {
+            # 微信最小化到托盘时读不到列表是正常状态：沿用上次会话，不再亮黄灯
+            Emit-Health -Status 'ok' -Message ("微信已最小化；沿用上次 {0} 个会话" -f $state.Count)
         } elseif (((Get-Date) - $startedAt).TotalSeconds -ge 15) {
             Emit-Health -Status 'warn' -Message '微信已运行但读不到会话；请打开主窗口，或检查是否换版'
         }
@@ -346,7 +350,8 @@ while ($true) {
         }
     } catch { }
 
-    Start-Sleep -Milliseconds 1200
+    if (((Get-Date) - $heartbeatAt).TotalSeconds -ge 10) { $heartbeatAt = Get-Date; Emit @{ t = 'heartbeat'; ts = (Get-Date).ToString('o') } }
+    Start-Sleep -Milliseconds 2000
 }
 
 exit 0

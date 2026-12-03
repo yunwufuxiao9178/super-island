@@ -1,4 +1,4 @@
-﻿* { box-sizing: border-box; }
+* { box-sizing: border-box; }
 html, body {
   margin: 0; padding: 0; height: 100%;
   background: transparent;
@@ -21,6 +21,7 @@ html, body {
 }
 
 #row {
+  position: relative;
   display: flex; align-items: center; gap: 7px;
   transform-origin: 50% 50%;
   will-change: transform;
@@ -43,9 +44,11 @@ html, body {
 }
 
 #island[data-view="menu"],
+#island[data-view="menuFull"],
 #island[data-view="musicCard"],
 #island[data-view="displayCard"],
-#island[data-view="notifCard"] {
+#island[data-view="notifCard"],
+#island[data-view="toolCard"] {
   box-shadow:
     0 3px 9px rgba(0,0,0,.42),
     0 1px 2px rgba(0,0,0,.38);
@@ -66,13 +69,17 @@ html, body {
 #island[data-view="clock"] #cClock,
 #island[data-view="lamps"] #cClock,
 #island[data-view="musicMini"] #cMusicMini,
+#island[data-view="statusMini"] #cStatusMini,
 #island[data-view="menu"] #cMenu,
+#island[data-view="menuFull"] #cMenuFull,
+#island[data-view="toolCard"] #cToolCard,
 #island[data-view="musicCard"] #cMusicCard,
 #island[data-view="displayCard"] #cDisplayCard,
 #island[data-view="notifCard"] #cNotifCard { opacity: 1; pointer-events: auto; }
 
 /* ---------------- clock / lamps ---------------- */
 #cClock { flex-direction: column; gap: 0; }
+/* 三色灯：AI（DSH）在跑时显示运行状态，这是这个小玩意的初衷，不能丢 */
 .clock {
   font-variant-numeric: tabular-nums;
   font-size: 13.5px; letter-spacing: .09em;
@@ -89,7 +96,6 @@ html, body {
 #island .lamp.red.active { box-shadow: 0 0 10px 2px rgba(242,106,100,.65); }
 #island .lamp.amber.active { box-shadow: 0 0 10px 2px rgba(255,215,117,.6); }
 #island .lamp.green.active { box-shadow: 0 0 10px 2px rgba(52,211,107,.55); }
-#island.running .lamps { animation: none; }
 
 /* ---------------- music mini ---------------- */
 #cMusicMini { gap: 7px; padding: 0 12px; }
@@ -103,42 +109,47 @@ html, body {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-/* ---------------- menu ---------------- */
-#cMenu {
-  flex-direction: column; justify-content: center; gap: 2px;
-  padding: 8px 8px 6px;
-}
+/* ---------------- menus ---------------- */
+/* 第一级：小卡片（V5.5 的四项 + 更多功能），第二级：完整菜单 */
+#cMenu { flex-direction: column; justify-content: flex-start; gap: 2px; padding: 6px 6px 4px; }
+#cMenuFull { flex-direction: column; justify-content: flex-start; gap: 1px; padding: 6px; }
 .menu-health {
-  height: 24px; flex: 0 0 24px; display: flex; align-items: center; justify-content: center;
-  margin: 3px 5px 0; padding-top: 3px; border-top: 1px solid rgba(255,255,255,.08);
-  color: #7d86a8; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  height: 22px; flex: 0 0 22px; display: flex; align-items: center; justify-content: center;
+  margin: 2px 4px 0; padding-top: 2px; border-top: 1px solid rgba(255,255,255,.07);
+  color: #7d86a8; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .menu-health.warn { color: #ffd775; }
 .menu-health.error { color: #ff9b95; }
+
+/* 状态指示灯：从岛体里挪出来，落在音乐小圆的位置，5px */
 #healthDot {
-  display: none; position: absolute; z-index: 20; right: 5px; top: 5px;
-  width: 6px; height: 6px; border-radius: 50%; background: #ffd775;
-  box-shadow: 0 0 7px rgba(255,215,117,.8); pointer-events: none;
+  display: none; position: absolute; z-index: 30;
+  width: 5px; height: 5px; border-radius: 50%;
+  background: #ffd775; box-shadow: 0 0 6px rgba(255,215,117,.9);
+  transform: translate(-50%, -50%); pointer-events: none;
 }
 #healthDot.show { display: block; }
-#healthDot.error { background: #f26a64; box-shadow: 0 0 7px rgba(242,106,100,.8); }
+#healthDot.error { background: #f26a64; box-shadow: 0 0 7px rgba(242,106,100,.9); }
+
 .menu-row {
-  display: flex; align-items: center; gap: 9px;
-  width: 100%; height: 34px; padding: 0 10px;
-  border-radius: 11px; cursor: pointer;
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; height: 28px; padding: 0 8px; flex: 0 0 28px;
+  border-radius: 10px; cursor: pointer;
   transition: background .14s ease;
 }
 .menu-row:hover { background: rgba(255,255,255,.075); }
-.menu-row .mi { width: 16px; text-align: center; font-size: 13px; color: #9aa3c6; }
-.menu-row .ml { font-size: 12.5px; color: #eef0f8; }
-.menu-row .ms { margin-left: auto; font-size: 11px; color: #7d86a8; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-row .mi { width: 14px; text-align: center; font-size: 12px; color: #9aa3c6; flex: 0 0 14px; }
+.menu-row .ml { font-size: 12px; color: #eef0f8; }
+.menu-row .ms { margin-left: auto; font-size: 10px; color: #7d86a8; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-row.back { height: 24px; flex: 0 0 24px; }
+.menu-row.back .ml { font-size: 11px; color: #9aa3c6; }
 .menu-row.danger .ml { color: #ff9b95; }
 .menu-row.danger .mi { color: #ff9b95; }
 
 /* ---------------- music card ---------------- */
 #cMusicCard {
   flex-direction: column; align-items: stretch; justify-content: flex-start;
-  padding: 14px 15px 13px; gap: 9px;
+  padding: 12px 15px 10px; gap: 7px;
 }
 .mc-head { display: flex; align-items: center; gap: 11px; }
 .mc-art {
@@ -260,4 +271,81 @@ html, body {
 .mc-art { position: relative; }
 /* hide all content while the island morphs between shapes */
 #island.morphing .content { opacity: 0 !important; transition: opacity .1s ease; }
+/* 收起时内容瞬时切换，避免中间出现一整块空白矩形 */
+#island.instant .content { transition: none !important; }
 #dot.hour #dotInner { font-size: 13px; letter-spacing: .3px; font-variant-numeric: tabular-nums; }
+
+/* ---------------- V6 integrated tools ---------------- */
+#cStatusMini { gap: 7px; padding: 0 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.status-mini-icon { color: #9aa7d2; }
+#statusMiniText { max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#cToolCard { flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; }
+.tool-head { height: 45px; flex: 0 0 45px; display: flex; align-items: center; padding: 7px 10px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.tool-title { flex: 1; text-align: center; font-size: 13px; font-weight: 600; color: #e9ecf7; }
+.tool-back,.tool-close { border: 0; background: transparent; color: #aeb6d0; width: 32px; height: 30px; border-radius: 9px; font-size: 24px; line-height: 1; cursor: pointer; }
+.tool-back:hover,.tool-close:hover { background: rgba(255,255,255,.09); color: #fff; }
+.tool-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 13px 16px 16px; scrollbar-width: thin; scrollbar-color: #3c4152 transparent; user-select: text; }
+.tool-body button,.tool-body input,.tool-body select { user-select: none; }
+.tool-row { display: flex; align-items: center; gap: 9px; margin: 8px 0; }
+.tool-row.wrap { flex-wrap: wrap; }
+.tool-row.between { justify-content: space-between; }
+.tool-label { font-size: 11.5px; color: #a6aec8; min-width: 74px; }
+.tool-value { margin-left: auto; color: #e8ebf5; font-size: 12px; font-variant-numeric: tabular-nums; }
+.tool-note { color: #747e9e; font-size: 10.5px; line-height: 1.55; margin: 9px 0; }
+.tool-section { margin: 14px 0 6px; color: #818ba9; font-size: 10px; letter-spacing: .06em; }
+.tool-btn { appearance: none; border: 1px solid rgba(255,255,255,.11); background: rgba(255,255,255,.065); color: #e7ebf7; min-height: 31px; padding: 5px 12px; border-radius: 10px; font-size: 11.5px; cursor: pointer; }
+.tool-btn:hover { background: rgba(255,255,255,.13); }
+.tool-btn.primary { background: #e9edfa; color: #151824; border-color: transparent; }
+.tool-btn.danger { color: #ff9e99; }
+.tool-btn.sel { background: rgba(125,157,255,.25); border-color: rgba(143,169,255,.55); }
+.tool-btn:disabled { opacity: .35; cursor: default; }
+.tool-input,.tool-select { appearance: none; border: 1px solid rgba(255,255,255,.12); background: #191c25; color: #eef1f8; border-radius: 9px; height: 32px; padding: 5px 9px; font-size: 11.5px; outline: none; min-width: 0; }
+.tool-input:focus,.tool-select:focus { border-color: #7187c7; }
+.tool-input.grow { flex: 1; width: 100%; }
+.tool-range { width: 100%; accent-color: #dce4ff; cursor: pointer; }
+.metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.metric { padding: 12px; border-radius: 12px; background: rgba(255,255,255,.05); }
+.metric-name { color: #818ba8; font-size: 10px; }
+.metric-value { color: #edf0f8; font-size: 19px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.metric-sub { color: #727d9b; font-size: 9.5px; margin-top: 3px; }
+.list { display: flex; flex-direction: column; gap: 7px; margin-top: 9px; }
+.list-item { padding: 9px 10px; border-radius: 11px; background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.045); }
+.list-item:hover { background: rgba(255,255,255,.075); }
+.list-title { font-size: 11.5px; color: #e8ebf5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list-text { font-size: 11px; color: #a7afc6; margin-top: 4px; max-height: 48px; overflow: hidden; white-space: pre-wrap; word-break: break-word; }
+.list-meta { color: #6f7997; font-size: 9.5px; margin-top: 5px; display: flex; gap: 9px; align-items: center; }
+.list-actions { margin-left: auto; display: flex; gap: 4px; }
+.list-actions button { border: 0; background: transparent; color: #9ca7c8; cursor: pointer; padding: 2px 4px; }
+.empty { padding: 40px 10px; text-align: center; color: #66718f; font-size: 11.5px; }
+.todo-item { display: flex; align-items: flex-start; gap: 8px; }
+.todo-item.done .list-title { text-decoration: line-through; color: #68728c; }
+.todo-check { margin-top: 2px; accent-color: #b8c7f5; }
+.weather-now { padding: 14px; border-radius: 15px; background: linear-gradient(145deg,rgba(116,144,204,.19),rgba(255,255,255,.035)); }
+.weather-temp { font-size: 38px; font-weight: 300; line-height: 1.1; }
+.weather-city { color: #b5bdd3; font-size: 11px; }
+.weather-days { display: grid; grid-template-columns: repeat(5,1fr); gap: 5px; margin-top: 10px; }
+.weather-day { text-align: center; padding: 8px 2px; background: rgba(255,255,255,.04); border-radius: 9px; font-size: 9.5px; color: #8f99b6; }
+.weather-day b { display: block; color: #e3e8f4; font-size: 11px; margin: 5px 0; }
+.mc-extras { display: flex; gap: 5px; align-items: center; margin-top: -1px; }
+/* 播放器切换：原来是一个原生 select，长包名会把卡片撑歪；改成小胶囊，点一下轮换 */
+.mc-chip {
+  height: 24px; max-width: 112px; padding: 0 9px; border-radius: 8px;
+  border: 1px solid rgba(255,255,255,.10); background: rgba(255,255,255,.05);
+  color: #aab2cf; font-size: 10.5px; line-height: 22px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  cursor: pointer; flex: 0 0 auto;
+}
+.mc-chip:hover { background: rgba(255,255,255,.10); color: #e6e9f6; }
+.mc-chip.on { color: #cfd6ee; border-color: rgba(140,175,255,.35); }
+.mc-chip:disabled { opacity: .5; cursor: default; }
+#mcSessions { min-width: 0; flex: 1; width: 120px; height: 24px; border: 0; border-radius: 7px; background: #1c1f29; color: #9fa8c3; font-size: 9.5px; outline: none; }
+.mc-mini-btn { width: 25px; height: 24px; padding: 0; border: 0; border-radius: 7px; background: rgba(255,255,255,.06); color: #9fa8c3; font-size: 10px; cursor: pointer; }
+.mc-mini-btn.on { color: #fff; background: rgba(130,157,238,.27); }
+.mc-mini-btn:disabled { opacity: .25; }
+.setting-grid { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 9px; padding: 7px 0; border-bottom: 1px solid rgba(255,255,255,.045); font-size: 11.5px; color: #b4bdd3; }
+.setting-grid input[type="checkbox"] { accent-color: #aabdf5; }
+.setting-grid .tool-input { width: 140px; }
+.lap-list { max-height: 150px; overflow: auto; }
+.tool-link { color: #9fb7f2; text-decoration: underline; cursor: pointer; }
+.toast { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); background: #e9edfa; color: #171a24; padding: 6px 12px; border-radius: 12px; font-size: 10.5px; z-index: 50; pointer-events: none; white-space: nowrap; }
+.reduce-motion * { transition-duration: 0s !important; animation-duration: .001s !important; animation-iteration-count: 1 !important; }

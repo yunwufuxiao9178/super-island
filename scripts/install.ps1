@@ -5,7 +5,6 @@ $ErrorActionPreference = 'Stop'
 
 $here    = Split-Path $PSScriptRoot -Parent
 $target  = Join-Path $env:LOCALAPPDATA 'SuperIsland'
-$legacy  = Join-Path $env:LOCALAPPDATA 'Island'
 $desktop = [Environment]::GetFolderPath('Desktop')
 
 if (-not (Test-Path (Join-Path $here 'runtime-electron\electron.exe'))) {
@@ -15,14 +14,10 @@ if (-not (Test-Path (Join-Path $here 'runtime-electron\electron.exe'))) {
 Write-Host "installing to $target"
 if (-not (Test-Path $target)) { New-Item -ItemType Directory -Path $target -Force | Out-Null }
 
-# stop a previous copy (and the legacy %LOCALAPPDATA%\Island install) so files are not in use
+# stop a previous copy so files are not in use
 $old = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -and ($_.CommandLine -like "*$target*" -or $_.CommandLine -like "*$legacy*") }
+    Where-Object { $_.CommandLine -and $_.CommandLine -like "*$target*" }
 foreach ($p in $old) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch { } }
-Get-CimInstance Win32_Process -Filter "Name='island-art.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.ExecutablePath -eq (Join-Path $target 'agent\art\dist\island-art.exe') -or $_.ExecutablePath -eq (Join-Path $legacy 'agent\art\dist\island-art.exe') } |
-    ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force } catch { } }
-if (Test-Path $legacy) { Remove-Item $legacy -Recurse -Force -ErrorAction SilentlyContinue }
 
 robocopy $here $target /E /XD '.bridge' '.userdata' '.tmp' '.cache' '.git' /XF '*.log' /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed with $LASTEXITCODE" }

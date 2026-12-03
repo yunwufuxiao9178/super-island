@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>超级岛 V5.5</title>
+  <title>超级岛 V6.1 · 开源版</title>
   <script>
     window.addEventListener('error', function (e) {
       try { window.island && window.island.log('JSERR ' + (e.message || '') + ' @' + (e.filename || '') + ':' + (e.lineno || 0)); } catch (_) {}
@@ -18,7 +18,6 @@
     <div id="row">
       <div id="island" data-view="clock">
         <div class="sheen"></div>
-        <span id="healthDot" title=""></span>
 
         <div class="content" id="cClock">
           <div class="lamps" id="lamps">
@@ -34,20 +33,39 @@
           <span class="mini-title" id="miniTitle">未在播放</span>
         </div>
 
+        <div class="content" id="cStatusMini">
+          <span class="status-mini-icon" id="statusMiniIcon">◷</span>
+          <span id="statusMiniText">--</span>
+        </div>
+
+        <!-- 第一级：单击岛体打开的小卡片（V5.5 的四项 + 进入完整菜单） -->
         <div class="content" id="cMenu">
-          <div class="menu-row" data-act="music">
-            <span class="mi">♪</span><span class="ml">音乐</span><span class="ms" id="menuMusicSub">未在播放</span>
-          </div>
-          <div class="menu-row" data-act="display">
-            <span class="mi">▭</span><span class="ml">显示输出</span><span class="ms" id="menuDisplaySub">扩展</span>
-          </div>
-          <div class="menu-row" data-act="recenter">
-            <span class="mi">⊙</span><span class="ml">回到顶部中央</span><span class="ms"></span>
-          </div>
-          <div class="menu-row danger" data-act="quit">
-            <span class="mi">⏻</span><span class="ml">退出灵动岛</span><span class="ms"></span>
-          </div>
+          <div class="menu-row" data-act="music"><span class="mi">♪</span><span class="ml">音乐</span><span class="ms" id="menuMusicSub">未在播放</span></div>
+          <div class="menu-row" data-act="display"><span class="mi">▭</span><span class="ml">显示输出</span><span class="ms" id="menuDisplaySub">扩展</span></div>
+          <div class="menu-row" data-act="more"><span class="mi">⋯</span><span class="ml">更多功能</span><span class="ms">›</span></div>
+          <div class="menu-row" data-act="recenter"><span class="mi">⊙</span><span class="ml">回到顶部中央</span><span class="ms"></span></div>
+          <div class="menu-row danger" data-act="quit"><span class="mi">⏻</span><span class="ml">退出超级岛</span><span class="ms"></span></div>
           <div class="menu-health" id="menuHealth" title="">后台自检中…</div>
+        </div>
+
+        <!-- 第二级：完整菜单 -->
+        <div class="content" id="cMenuFull">
+          <div class="menu-row back" data-act="back"><span class="mi">‹</span><span class="ml">返回</span><span class="ms"></span></div>
+          <div class="menu-row" data-act="system"><span class="mi">◐</span><span class="ml">系统与电源</span><span class="ms"></span></div>
+          <div class="menu-row" data-act="monitor"><span class="mi">▥</span><span class="ml">性能监控</span><span class="ms"></span></div>
+          <div class="menu-row" data-act="timer"><span class="mi">◷</span><span class="ml">倒计时 / 秒表</span><span class="ms" id="menuTimerSub"></span></div>
+          <div class="menu-row" data-act="clipboard"><span class="mi">▣</span><span class="ml">剪贴板历史</span><span class="ms" id="menuClipSub"></span></div>
+          <div class="menu-row" data-act="todo"><span class="mi">✓</span><span class="ml">待办与便签</span><span class="ms" id="menuTodoSub"></span></div>
+          <div class="menu-row" data-act="screenshot"><span class="mi">▧</span><span class="ml">截图</span><span class="ms"></span></div>
+          <div class="menu-row" data-act="weather"><span class="mi">☁</span><span class="ml">天气</span><span class="ms" id="menuWeatherSub"></span></div>
+          <div class="menu-row" data-act="notifications"><span class="mi">●</span><span class="ml">通知历史</span><span class="ms" id="menuNoticeSub"></span></div>
+          <div class="menu-row" data-act="game"><span class="mi">◇</span><span class="ml">游戏模式</span><span class="ms"></span></div>
+          <div class="menu-row" data-act="settings"><span class="mi">⚙</span><span class="ml">设置中心</span><span class="ms"></span></div>
+        </div>
+
+        <div class="content" id="cToolCard">
+          <div class="tool-head"><button class="tool-back" id="toolBack" title="返回菜单">‹</button><div class="tool-title" id="toolTitle">工具</div><button class="tool-close" id="toolClose" title="关闭">×</button></div>
+          <div class="tool-body" id="toolBody"></div>
         </div>
 
         <div class="content" id="cMusicCard">
@@ -71,6 +89,13 @@
               <span class="mc-volico">🔊</span>
               <div class="vol-track" id="volTrack"><div class="vol-fill" id="volFill"></div><div class="vol-knob" id="volKnob"></div></div>
             </div>
+          </div>
+          <div class="mc-extras">
+            <button class="mc-chip" id="mcSession" title="切换播放器">播放器</button>
+            <button class="mc-mini-btn" id="mcShuffle" title="随机播放">↝</button>
+            <button class="mc-mini-btn" id="mcRepeat" title="循环模式">↻</button>
+            <button class="mc-mini-btn" id="mcMute" title="播放器静音">🔇</button>
+            <button class="mc-mini-btn" id="mcLyrics" title="搜索歌词">词</button>
           </div>
         </div>
 
@@ -98,8 +123,11 @@
         <img id="dotArt" alt="" />
         <span id="dotInner">♪</span>
       </div>
+
+      <span id="healthDot" title=""></span>
     </div>
   </div>
   <script src="island.js"></script>
+  <script src="v6.js"></script>
 </body>
 </html>

@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 # single instance guard
-$mutex = New-Object System.Threading.Mutex($false, 'Local\IslandMediaSidecar')
+$mutex = New-Object System.Threading.Mutex($false, 'Local\IslandMediaSidecarV6')
 if (-not $mutex.WaitOne(0)) { exit 0 }
 $bridgeDir = Join-Path $PSScriptRoot '..\.bridge'
 $bridgeDir = [System.IO.Path]::GetFullPath($bridgeDir)
@@ -204,6 +204,13 @@ public static class AppVolume {
     return -1f;
   }
 
+  public static bool GetMute(int[] pids) {
+    try { var en=Sessions(); int n; if(en.GetCount(out n)!=0)return false; for(int i=0;i<n;i++){ IAudioSessionControl2 c; if(en.GetSession(i,out c)!=0||c==null)continue; int pid;c.GetProcessId(out pid);if(Array.IndexOf(pids,pid)<0)continue;var sv=c as ISimpleAudioVolume;if(sv==null)continue;bool m;if(sv.GetMute(out m)==0)return m; } } catch {} return false;
+  }
+  public static bool SetMute(int[] pids, bool m) {
+    if(pids==null||pids.Length==0)return false; try { var en=Sessions();int n;if(en.GetCount(out n)!=0)return false;bool done=false;for(int i=0;i<n;i++){IAudioSessionControl2 c;if(en.GetSession(i,out c)!=0||c==null)continue;int pid;c.GetProcessId(out pid);if(Array.IndexOf(pids,pid)<0)continue;var sv=c as ISimpleAudioVolume;if(sv==null)continue;var ctx=Guid.Empty;if(sv.SetMute(m,ref ctx)==0)done=true;}return done;}catch{}return false;
+  }
+
   public static bool SetVolume(int[] pids, float v) {
     if (pids == null || pids.Length == 0) return false;
     if (v < 0f) v = 0f;
@@ -310,10 +317,42 @@ function Get-ArtDataUrl($thumb) {
 }
 
 $musicMarkers = @('applemusic', 'spotify', 'cloudmusic', 'qqmusic', 'foobar', 'musicbee', 'vlc', 'potplayer', 'zune')
+$script:selectedAppId = ''
+$script:preferredPlayer = ''
+$script:settingsStamp = 0
+function Update-MediaSettings {
+  $now = (Get-Date).Ticks
+  if ($now - $script:settingsStamp -lt 50000000) { return }
+  $script:settingsStamp = $now
+  try {
+    $cfg = Get-Content -LiteralPath (Join-Path $bridgeDir 'settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $script:preferredPlayer = ([string]$cfg.music.preferredPlayer).ToLowerInvariant()
+  } catch { }
+}
+function Get-SessionList($mgr) {
+  $list = @()
+  try {
+    foreach ($s in @($mgr.GetSessions())) {
+      $id = [string]$s.SourceAppUserModelId
+      $playing = $false
+      try { $playing = ($s.GetPlaybackInfo().PlaybackStatus -eq 'Playing') } catch { }
+      $list += @{ appId = $id; playing = $playing; name = ($id -replace '!.*$','' -replace '\.exe$','') }
+    }
+  } catch { }
+  return ,$list
+}
 function Select-Session($mgr) {
+  Update-MediaSettings
   try {
     $sessions = @($mgr.GetSessions())
     if ($sessions.Count -eq 0) { return $null }
+    if ($script:selectedAppId) {
+      foreach ($s in $sessions) { if ([string]$s.SourceAppUserModelId -eq $script:selectedAppId) { return $s } }
+      $script:selectedAppId = ''
+    }
+    if ($script:preferredPlayer) {
+      foreach ($s in $sessions) { if (([string]$s.SourceAppUserModelId).ToLowerInvariant().Contains($script:preferredPlayer)) { return $s } }
+    }
     foreach ($s in $sessions) {
       $id = [string]$s.SourceAppUserModelId
       foreach ($m in $musicMarkers) { if ($id.ToLower().Contains($m)) { return $s } }
@@ -395,12 +434,16 @@ function Poll-Media {
     Send-Line @{ t = 'media'; ok = $true; playing = $false; status = 'none'; title = ''; artist = ''; album = ''; appId = ''; pos = 0; dur = 0; vol = (Read-Volume ''); muted = [IslandNative]::GetMute(); artKey = '' }
     return
   }
-  $out = @{ t = 'media'; ok = $true }
+  $out = @{ t = 'media'; ok = $true; sessions = (Get-SessionList $mgr) }
   try {
     $info = $s.GetPlaybackInfo()
     $out.status = [string]$info.PlaybackStatus
     $out.playing = ($info.PlaybackStatus -eq 'Playing')
     $out.appId = [string]$s.SourceAppUserModelId
+    $out.shuffle = [bool]$info.IsShuffleActive
+    $out.repeat = [string]$info.AutoRepeatMode
+    $out.canShuffle = [bool]$info.Controls.IsShuffleEnabled
+    $out.canRepeat = [bool]$info.Controls.IsRepeatEnabled
   } catch { $out.playing = $false; $out.status = 'unknown'; $out.appId = '' }
   try {
     $p = Await ($s.TryGetMediaPropertiesAsync()) $T_Props
@@ -422,9 +465,10 @@ function Poll-Media {
     $out.pos = [math]::Round(($tl.Position.TotalSeconds), 2)
     $out.dur = [math]::Round(($tl.EndTime.TotalSeconds), 2)
   } catch { $out.pos = 0; $out.dur = 0 }
+  if ($script:lastAppId -ne $out.appId) { $script:appVolPids = @(); $script:lastAppId = $out.appId }
   $vNow = (Read-Volume $out.appId)
   if ($vNow -lt 0 -and $null -ne $script:lastVol) { $out.vol = $script:lastVol } else { $out.vol = $vNow; if ($vNow -ge 0) { $script:lastVol = $vNow } }
-  $out.muted = [IslandNative]::GetMute()
+  $out.muted = [AppVolume]::GetMute([int[]]$script:appVolPids)
   $script:lastMediaPlaying = [bool]$out.playing
   Send-Line $out
 }
@@ -455,7 +499,21 @@ function Invoke-Command($c) {
       # 只调播放器自己的会话；没有会话就什么都不做（以前会退化成改系统音量）
       if ($pids.Count -gt 0) { [void][AppVolume]::SetVolume([int[]]$pids, [double]$c.v) }
     }
-    'mute' { [void][IslandNative]::SetMute([bool]$c.v) }
+    'session' { $script:selectedAppId = [string]$c.v; $script:appVolPids = @() }
+    'shuffle' { if ($s) { try { [void]$s.TryChangeShuffleActiveAsync([bool]$c.v) } catch { } } }
+    'repeat' {
+      if ($s) {
+        try {
+          $mode = if ([string]$c.v -eq 'Track') { [Windows.Media.Playback.MediaPlaybackAutoRepeatMode]::Track } elseif ([string]$c.v -eq 'List') { [Windows.Media.Playback.MediaPlaybackAutoRepeatMode]::List } else { [Windows.Media.Playback.MediaPlaybackAutoRepeatMode]::None }
+          [void]$s.TryChangeAutoRepeatModeAsync($mode)
+        } catch { }
+      }
+    }
+    'mute' {
+      $sid = ''; if ($s) { $sid = [string]$s.SourceAppUserModelId }
+      $pids = Get-MusicPids $sid
+      if ($pids.Count -gt 0) { [void][AppVolume]::SetMute([int[]]$pids, [bool]$c.v) }
+    }
     'resync' { $script:mgr = $null }
   }
   Poll-Media
@@ -472,6 +530,10 @@ try {
 function Check-Commands {
   if (-not (Test-Path $cmdFile)) { return }
   try {
+    # 按修改时间判断，避免 20Hz 循环里反复读盘
+    $fi = Get-Item -LiteralPath $cmdFile -ErrorAction Stop
+    if ($fi.LastWriteTimeUtc.Ticks -eq $script:lastCmdTicks) { return }
+    $script:lastCmdTicks = $fi.LastWriteTimeUtc.Ticks
     $raw = Get-Content -LiteralPath $cmdFile -Raw -Encoding UTF8
     if ([string]::IsNullOrWhiteSpace($raw)) { return }
     $obj = $raw | ConvertFrom-Json
@@ -517,6 +579,6 @@ while ($true) {
   }
   try { Check-Click } catch { }
   try { Check-Commands } catch { }
-  # 命令/全局点击保持 40Hz；媒体与标题各自低频执行，不再每 8ms 全速空转。
-  Start-Sleep -Milliseconds 25
+  # 命令/全局点击 20Hz 足够；命令文件按修改时间判断，不再每轮都读盘。
+  Start-Sleep -Milliseconds 100
 }

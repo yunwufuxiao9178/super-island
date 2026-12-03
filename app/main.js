@@ -1,14 +1,24 @@
 'use strict';
-const { app, BrowserWindow, screen, ipcMain } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
+const featureModule = require('./features.cjs');
+try { app.setName('SuperIslandV6'); } catch (_) {}
+let features = null;
 
 const ROOT = path.join(__dirname, '..');
 const BRIDGE = path.join(ROOT, '.bridge');
 const BOOTLOG = path.join(BRIDGE, 'boot.log');
-function b(s) { try { fs.appendFileSync(BOOTLOG, new Date().toISOString() + ' ' + s + '\n'); } catch (_) {} }
-b('main.js loaded v5.5.0');
+function appendLog(file, line) {
+  try {
+    const st = fs.statSync(file);
+    if (st.size > 1048576) { try { fs.unlinkSync(file + '.1'); } catch (_) {} try { fs.renameSync(file, file + '.1'); } catch (_) {} }
+  } catch (_) {}
+  try { fs.appendFileSync(file, line); } catch (_) {}
+}
+function b(s) { appendLog(BOOTLOG, new Date().toISOString() + ' ' + s + '\n'); }
+b('main.js loaded v6.1.0');
 process.on('uncaughtException', (e) => b('uncaught ' + (e && e.stack || e)));
 process.on('unhandledRejection', (e) => b('unhandled ' + (e && e.stack || e)));
 const WIN_W = 780;
@@ -23,7 +33,7 @@ b('userData=' + USERDATA);
 try { fs.unlinkSync(path.join(BRIDGE, 'stop.flag')); } catch (e) {}
 
 let win = null;
-let seq = 0;
+let seq = Date.now(); // 同 features.cjs：用时间戳起步，避免重启后新命令序号小于侧车残留的 lastSeq
 let anchorDisplayId = null;
 let hitInside = null;
 let lastArtPayload = null;
@@ -33,9 +43,7 @@ const sidecarSeen = new Map();
 const startedAt = Date.now();
 
 function log(...a) {
-  try {
-    fs.appendFileSync(path.join(BRIDGE, 'main.log'), `[${new Date().toISOString()}] ${a.join(' ')}\n`);
-  } catch (_) {}
+  appendLog(path.join(BRIDGE, 'main.log'), `[${new Date().toISOString()}] ${a.join(' ')}\n`);
 }
 
 function send(channel, payload) {
@@ -140,6 +148,9 @@ function createWindow() {
     // 页面热重载后立即恢复封面和模块状态，不再等封面助手下一次触碰文件。
     if (lastArtPayload) send('art', lastArtPayload);
     healthCache.forEach((key) => send('health', JSON.parse(key)));
+    // 热重载 / 渲染进程崩溃恢复后，把 V6 的配置与历史重新推一遍；
+    // 否则设置、天气、剪贴板这些要等下一次状态变化才会出现。
+    try { if (features) send('v6-state', features.publicState()); } catch (e) { log('resend state fail ' + e.message); }
   });
   // 渲染进程如果崩了，窗口会变成一整块黑；自动 reload 一次兜底
   win.webContents.on('render-process-gone', (_e, details) => {
@@ -159,7 +170,7 @@ function writeCmd(obj) {
 /* media.ps1 / display.ps1 are started by 启动灵动岛.cmd as siblings of electron
    (children of electron cannot enumerate other processes), and talk back by
    appending JSON lines to files under .bridge/.
-   V5.5 uses one directory watcher plus a 1-second fallback instead of three
+   V5.1 uses one directory watcher plus a 1-second fallback instead of three
    60 ms stat loops. Truncation/rotation remains safe because offsets are reset. */
 const jsonlTails = new Map();
 
@@ -228,8 +239,9 @@ function pollGameHealth() {
     gameStateMtime = st.mtimeMs;
     const j = JSON.parse(fs.readFileSync(f, 'utf8'));
     noteSidecar('game');
+    if (j && j.running != null) send('game', j);
     if (j.error) sendHealth('game', 'warn', String(j.error));
-    else sendHealth('game', 'ok', `游戏守卫正常 · ${Number(j.roots) || 0} 个游戏库`);
+    else sendHealth('game', 'ok', j.trigger ? `最近触发：${j.trigger}` : `游戏守卫正常 · ${Number(j.roots) || 0} 个游戏库`);
   } catch (e) {}
 }
 
@@ -252,8 +264,12 @@ function startBridgeWatch() {
   }, 1000);
   setInterval(() => {
     if (Date.now() - startedAt < 20000) return;
-    for (const module of ['media', 'display', 'wechat', 'game']) {
-      if (!sidecarSeen.has(module)) sendHealth(module, 'error', '后台未响应，请查看 .bridge 日志');
+    for (const module of ['media', 'display', 'wechat', 'game', 'system', 'notifications']) {
+      const seen = sidecarSeen.get(module) || 0;
+      if (!seen || Date.now() - seen > 20000) {
+        sendHealth(module, 'error', '后台未响应，正在尝试恢复；详情见 .bridge 日志');
+        if (features) features.recover(module);
+      }
     }
   }, 5000);
 }
@@ -284,13 +300,23 @@ function startSidecars() {
   // 新消息写成 JSON 行；微信 4.x 不投递系统通知，所以不用 notif.cjs。
   tailJsonl(path.join(BRIDGE, 'wechat.jsonl'), (msg) => {
     noteSidecar('wechat');
-    if (msg && msg.t === 'wechat') send('wechat', msg);
+    if (msg && msg.t === 'wechat') {
+      if (features) features.notify({ type: 'wechat', app: '微信', title: msg.chat || msg.title || '微信', body: msg.body || msg.title || '', chat: msg.chat || '', action: { kind: 'wechat', chat: msg.chat || '' } });
+    }
     else if (msg && msg.t === 'health') sendHealth(msg.module || 'wechat', msg.status, msg.message);
     else if (msg && msg.t === 'ready') sendHealth('wechat', 'starting', '正在检测微信窗口');
     else if (msg && msg.t === 'error') {
       log('wechat error', msg.msg);
       sendHealth('wechat', 'warn', msg.msg || '微信读取失败');
     }
+  });
+  tailJsonl(path.join(BRIDGE, 'system.jsonl'), (msg) => {
+    noteSidecar('system');
+    if (features) features.handleSystem(msg);
+  });
+  tailJsonl(path.join(BRIDGE, 'notif.jsonl'), (msg) => {
+    noteSidecar('notifications');
+    if (features) features.handleNotif(msg);
   });
   startBridgeWatch();
   pollArt();
@@ -326,7 +352,7 @@ function onGlobalClick(sx, sy) {
 /* 隐藏唤醒：渲染器报告原位矩形后，主进程轮询鼠标位置，
    在原位停留满 1 秒即通知渲染器水滴式出现。 */
 /* 鼠标穿透：窗口是固定大尺寸的，只有岛/小圆所在的那块矩形吃鼠标，
-   其余透明区域把点击让给下面的程序。V5.5 按交互状态自适应 32/50/200ms，
+   其余透明区域把点击让给下面的程序。V5.1 按交互状态自适应 32/50/200ms，
    不再常驻 8ms（125Hz）轮询。 */
 let hitRect = null;
 let hitHold = false;
@@ -342,6 +368,16 @@ ipcMain.on('hit-rect', (_e, r) => {
     log('hold=' + hitHold + ' rect=' + JSON.stringify({ x: hitRect.x, y: hitRect.y, w: hitRect.w, h: hitRect.h }));
   }
   if (!global.__hitLogged) { global.__hitLogged = 1; log('hit-rect ' + JSON.stringify(r)); }
+});
+
+ipcMain.on('cursor-move', (_e, p) => {
+  if (!win || win.isDestroyed() || !hitRect || hitHold || !hitRect.w || !hitRect.h || !p) return;
+  const M = 2;
+  const inside = p.x >= hitRect.x - M && p.x <= hitRect.x + hitRect.w + M && p.y >= hitRect.y - M && p.y <= hitRect.y + hitRect.h + M;
+  if (inside !== hitInside) {
+    hitInside = inside;
+    win.setIgnoreMouseEvents(!inside, { forward: true });
+  }
 });
 
 function startHitWatch() {
@@ -375,7 +411,7 @@ function startHitWatch() {
             hitInside = inside;
             win.setIgnoreMouseEvents(!inside, { forward: true });
           }
-          delay = inside ? 32 : 50;
+          delay = inside ? 50 : 200; // cursor-move 事件优先，轮询仅作低频兜底
         }
       }
     } catch (e) { delay = 100; }
@@ -441,7 +477,7 @@ ipcMain.on('log', (_e, s) => log('renderer', s));
 
 /* ---------------- lifecycle ---------------- */
 b('commands switches');
-// V5.5 静止时停止 rAF，保留 Chromium 默认的后台节流，不再强制关闭。
+// V5.1 静止时停止 rAF，保留 Chromium 默认的后台节流，不再强制关闭。
 
 function isAlive(pid) { try { process.kill(pid, 0); return true; } catch (e) { return false; } }
 const LOCK = path.join(BRIDGE, 'island.lock');
@@ -463,7 +499,8 @@ if (!gotLock) {
     b('whenReady fired');
     b('creating window');
     createWindow();
-    b('window created');
+    features = featureModule.init({ app, ROOT, BRIDGE, send, log, health: sendHealth });
+    b('window and V6 features created');
     setTimeout(startSidecars, 250);
     startHitWatch();
 
@@ -480,6 +517,29 @@ if (!gotLock) {
             if (process.env.SUPER_ISLAND_SMOKE_MENU === '1') {
               await win.webContents.executeJavaScript("document.getElementById('island').click()");
               await new Promise((resolve) => setTimeout(resolve, 1600));
+            }
+            if (process.env.SUPER_ISLAND_SMOKE_V6 === '1') {
+              const tools = ['system', 'monitor', 'timer', 'clipboard', 'launcher', 'weather', 'notifications', 'game', 'screenshot', 'todo', 'settings'];
+              for (const tool of tools) {
+                await win.webContents.executeJavaScript(`openTool(${JSON.stringify(tool)})`);
+                await new Promise((resolve) => setTimeout(resolve, 650));
+                const shot = await win.webContents.capturePage();
+                fs.writeFileSync(path.join(BRIDGE, `smoke-${tool}.png`), shot.toPNG());
+                const info = await win.webContents.executeJavaScript("({view:currentView(),title:document.getElementById('toolTitle').textContent,items:document.getElementById('toolBody').querySelectorAll('.list-item,.metric').length,overflow:document.getElementById('toolBody').scrollWidth>document.getElementById('toolBody').clientWidth})");
+                log('v6 tool smoke', tool, JSON.stringify(info));
+              }
+              await win.webContents.executeJavaScript('backToMenu()');
+            }
+            if (process.env.SUPER_ISLAND_SMOKE_ACTIONS === '1') {
+              await win.webContents.executeJavaScript("api.toolCmd({c:'timer',a:'cancel'});api.toolCmd({c:'stopwatch',a:'reset'});api.toolCmd({c:'notice-clear'});api.toolCmd({c:'timer',a:'start',ms:1200});api.toolCmd({c:'stopwatch',a:'start'});api.toolCmd({c:'todo',a:'add',text:'__V6_TEST_TODO__'});api.toolCmd({c:'apps',a:'add',name:'__V6_TEST_APP__',value:'https://example.com'});api.toolCmd({c:'game',a:'addName',value:'__V6_TEST_GAME__'})");
+              clipboard.writeText('__V6_TEST_CLIPBOARD__');
+              features.notify({ type: 'system', app: '__V6_TEST__', body: 'action test' });
+              await new Promise((resolve) => setTimeout(resolve, 2200));
+              await win.webContents.executeJavaScript("api.toolCmd({c:'stopwatch',a:'lap'});api.toolCmd({c:'stopwatch',a:'pause'})");
+              const actionResult = await win.webContents.executeJavaScript("(async()=>{const launch=await api.toolInvoke({c:'launcher-search',q:'__V6_TEST_APP__'});return {timerFinished:!v6.timers.timer.running&&v6.timers.timer.remaining===0,timerNotice:v6.notices.some(x=>x.type==='timer'),stopwatch:v6.timers.stopwatch.elapsed>=1000&&v6.timers.stopwatch.laps.length===1,todo:v6.todos.some(x=>x.text==='__V6_TEST_TODO__'),clipboard:v6.clipboard.some(x=>x.text==='__V6_TEST_CLIPBOARD__'),launcher:launch.ok&&launch.items.length===1,notice:v6.notices.some(x=>x.app==='__V6_TEST__'),game:v6.settings.game.names.includes('__V6_TEST_GAME__'),weather:!!(v6.weather&&v6.weather.current)}})()");
+              log('v6 action smoke', JSON.stringify(actionResult));
+              if (Object.values(actionResult).some(v => !v)) throw new Error('V6 action smoke failed');
+              await win.webContents.executeJavaScript("api.toolCmd({c:'timer',a:'cancel'});api.toolCmd({c:'stopwatch',a:'reset'});api.toolCmd({c:'clipboard',a:'clear'});api.toolCmd({c:'notice-clear'});const t=v6.todos.find(x=>x.text==='__V6_TEST_TODO__');if(t)api.toolCmd({c:'todo',a:'delete',id:t.id});api.toolCmd({c:'apps',a:'delete',index:0});api.toolCmd({c:'game',a:'removeName',value:'__V6_TEST_GAME__'})");
             }
             const image = await win.webContents.capturePage();
             const smokeState = await win.webContents.executeJavaScript("({view: state.view, rafPending: rafId !== 0, springs: {w: S.w.x, wv: S.w.v, h: S.h.x, hv: S.h.v, stage: S.stage.x, stageV: S.stage.v}, drag: {active: state.drag.active, x: state.drag.springX, vx: state.drag.vx}, health: state.health})");

@@ -7,13 +7,14 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $root = Split-Path $PSScriptRoot -Parent
-$name = 'super-island'
+$name = 'super-island-v6.1.0'
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ('super-island-release-' + [guid]::NewGuid().ToString('N'))
 $folder = Join-Path $stage 'super-island'
 New-Item -ItemType Directory -Path $folder -Force | Out-Null
 
-# copy everything except local state and git metadata
-robocopy $root $folder /E /XD '.bridge' '.userdata' '.tmp' '.cache' '.git' 'dist' /XF '*.log' /NFL /NDL /NJH /NJS /NP | Out-Null
+# copy everything except local state and git metadata; keep agent/art/dist (the cover helper).
+$distDir = Join-Path $root 'dist'
+robocopy $root $folder /E /XD '.bridge' '.userdata' '.tmp' '.cache' '.git' $distDir /XF '*.log' /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed with $LASTEXITCODE" }
 New-Item -ItemType Directory -Path (Join-Path $folder '.bridge') -Force | Out-Null
 

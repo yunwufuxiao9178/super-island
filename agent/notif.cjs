@@ -8,8 +8,13 @@ const BRIDGE = path.join(__dirname, '..', '.bridge');
 const STATE = path.join(BRIDGE, 'notif-state.json');
 const DB = path.join(process.env.LOCALAPPDATA || '', 'Microsoft/Windows/Notifications/wpndatabase.db');
 
+const OUT = path.join(BRIDGE, 'notif.jsonl');
+let writes = 0;
 function emit(o) {
-  try { process.stdout.write(JSON.stringify(o) + '\n'); } catch (_) {}
+  try {
+    fs.appendFileSync(OUT, JSON.stringify(o) + '\n');
+    if (++writes % 200 === 0 && fs.statSync(OUT).size > 4 * 1024 * 1024) fs.writeFileSync(OUT, '');
+  } catch (_) {}
 }
 
 let lastId = 0;
@@ -76,4 +81,5 @@ if (!lastId) {
 
 emit({ t: 'ready', lastId });
 setInterval(poll, 700);
+setInterval(() => emit({ t: 'heartbeat', ts: Date.now() }), 10000);
 poll();
