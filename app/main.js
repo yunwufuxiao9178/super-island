@@ -1,9 +1,10 @@
 'use strict';
-const { app, BrowserWindow, screen, ipcMain, clipboard } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, clipboard, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const featureModule = require('./features.cjs');
+const healthModule = require('./health.cjs');
 try { app.setName('SuperIslandV6'); } catch (_) {}
 let features = null;
 
@@ -18,7 +19,7 @@ function appendLog(file, line) {
   try { fs.appendFileSync(file, line); } catch (_) {}
 }
 function b(s) { appendLog(BOOTLOG, new Date().toISOString() + ' ' + s + '\n'); }
-b('main.js loaded v6.1.0');
+b('main.js loaded v6.1.1');
 process.on('uncaughtException', (e) => b('uncaught ' + (e && e.stack || e)));
 process.on('unhandledRejection', (e) => b('unhandled ' + (e && e.stack || e)));
 const WIN_W = 780;
@@ -38,9 +39,6 @@ let anchorDisplayId = null;
 let hitInside = null;
 let lastArtPayload = null;
 const children = [];
-const healthCache = new Map();
-const sidecarSeen = new Map();
-const startedAt = Date.now();
 
 function log(...a) {
   appendLog(path.join(BRIDGE, 'main.log'), `[${new Date().toISOString()}] ${a.join(' ')}\n`);
@@ -50,18 +48,13 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function sendHealth(module, status, message) {
-  if (!module) return;
-  const value = { module, status: status || 'ok', message: message || '' };
-  const key = JSON.stringify(value);
-  if (healthCache.get(module) === key) return;
-  healthCache.set(module, key);
-  send('health', value);
-}
-
-function noteSidecar(module) {
-  sidecarSeen.set(module, Date.now());
-}
+/* 看门狗：区分侧车自己报的状态和心跳超时，待机恢复不会误报黄点。见 health.cjs */
+const health = healthModule.createHealthRegistry({
+  send: (channel, payload) => send(channel, payload),
+  log: (...a) => log(...a),
+});
+function sendHealth(module, status, message) { health.report(module, status, message); }
+function noteSidecar(module) { health.noteAlive(module); }
 
 function boundsForDisplay(d) {
   const wa = d.workArea;
@@ -147,7 +140,7 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     // 页面热重载后立即恢复封面和模块状态，不再等封面助手下一次触碰文件。
     if (lastArtPayload) send('art', lastArtPayload);
-    healthCache.forEach((key) => send('health', JSON.parse(key)));
+    health.resend();
     // 热重载 / 渲染进程崩溃恢复后，把 V6 的配置与历史重新推一遍；
     // 否则设置、天气、剪贴板这些要等下一次状态变化才会出现。
     try { if (features) send('v6-state', features.publicState()); } catch (e) { log('resend state fail ' + e.message); }
@@ -263,13 +256,8 @@ function startBridgeWatch() {
     pollGameHealth();
   }, 1000);
   setInterval(() => {
-    if (Date.now() - startedAt < 20000) return;
-    for (const module of ['media', 'display', 'wechat', 'game', 'system', 'notifications']) {
-      const seen = sidecarSeen.get(module) || 0;
-      if (!seen || Date.now() - seen > 20000) {
-        sendHealth(module, 'error', '后台未响应，正在尝试恢复；详情见 .bridge 日志');
-        if (features) features.recover(module);
-      }
+    for (const module of health.tick()) {
+      if (features) features.recover(module);
     }
   }, 5000);
 }
@@ -500,6 +488,11 @@ if (!gotLock) {
     b('creating window');
     createWindow();
     features = featureModule.init({ app, ROOT, BRIDGE, send, log, health: sendHealth });
+    health.start();
+    try {
+      powerMonitor.on('suspend', () => log('system suspend'));
+      powerMonitor.on('resume', () => { log('system resumed'); health.resume(); });
+    } catch (e) { log('powerMonitor hook fail ' + e.message); }
     b('window and V6 features created');
     setTimeout(startSidecars, 250);
     startHitWatch();

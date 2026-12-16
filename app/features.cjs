@@ -161,7 +161,6 @@ function recover(module) {
   const now = Date.now(), last = recoveryAt.get(module) || 0;
   if (now - last < 60000) return;
   recoveryAt.set(module, now);
-  C.health(module, 'warn', '后台未响应，正在尝试自动恢复');
   try {
     const script = path.join(C.ROOT, 'repair.vbs');
     C.log('recovery requested', module, script);

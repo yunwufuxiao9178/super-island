@@ -46,7 +46,11 @@ function textOf(payload) {
 }
 
 function poll() {
-  if (!db && !open()) return;
+  // 重新打开数据库成功时补报一次 ready，主进程才能把之前的「通知数据库暂不可读」黄点清掉。
+  if (!db) {
+    if (!open()) return;
+    emit({ t: 'ready', lastId });
+  }
   try {
     const rows = db.prepare(
       `SELECT n.Id AS id, n.Payload AS payload, h.PrimaryId AS app
