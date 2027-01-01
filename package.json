@@ -1,8 +1,8 @@
 {
   "name": "super-island",
-  "version": "6.1.1",
+  "version": "7.0.0",
   "private": true,
-  "description": "A Dynamic Island style desktop widget for Windows 11: DSH status lamps, media controls with SMTC cover art, display switching, read-only WeChat cards, system/power and performance panels, timers, clipboard history, weather, notification history and an auto-detecting game guard.",
+  "description": "Super Island: a Dynamic Island style desktop widget for Windows 11 with DSH status lamps, media controls, SMTC cover art, real-time lyrics, display switching, read-only WeChat cards, system/power and performance panels, timers, clipboard history, weather, notification history and an auto-detecting game guard.",
   "main": "app/main.js",
   "license": "MIT",
   "scripts": {

@@ -16,6 +16,7 @@ let clipWindow = '';
 let clipBusy = false;
 let weatherCache = null;
 let weatherBusy = false;
+const iconCache = new Map();
 let lowBatteryNotified = false;
 let seq = Date.now(); // 时间戳起步：重启后被侧车残留的 lastSeq 卡住时，小序号命令会被直接丢掉
 const recoveryAt = new Map();
@@ -24,10 +25,10 @@ const DEFAULTS = {
   version: 6,
   startup: false,
   modules: { system: true, clipboard: true, notifications: true, weather: true, monitor: true },
-  appearance: { animationScale: 1, defaultView: 'clock', autoCollapseSeconds: 0 },
+  appearance: { animationScale: 1, defaultView: 'clock', clockStyle: 'digital', autoCollapseSeconds: 0 },
   notifications: { duration: 5200, historyLimit: 100, allow: [], block: [], dndStart: '', dndEnd: '', wechatAllow: [], wechatKeywords: [], mergeWindow: 2500 },
   clipboard: { limit: 30, exclude: ['keepass', '1password', 'bitwarden'] },
-  music: { preferredPlayer: '', autoCollapseSeconds: 0 },
+  music: { preferredPlayer: '', autoCollapseSeconds: 0, showLyrics: true },
   weather: { city: '宁波', latitude: null, longitude: null, refreshMinutes: 30 },
   privacy: { logContent: false },
   game: { mode: 'quit', fullscreenHide: false, restartDelay: 4, roots: [], names: [] },
@@ -72,11 +73,9 @@ function gameScanStatus() {
   } catch (_) { return { ok: false }; }
 }
 
-function persistData() {
-  writeJson('clipboard.json', clipboardItems.slice(0, Number(settings.clipboard.limit) || 30));
-  writeJson('todos.json', todos.slice(0, 200));
-  writeJson('notifications.json', notices.slice(0, Number(settings.notifications.historyLimit) || 100));
-}
+function saveClipboard() { writeJson('clipboard.json', clipboardItems.slice(0, Number(settings.clipboard.limit) || 30)); }
+function saveTodos() { writeJson('todos.json', todos.slice(0, 200)); }
+function saveNotices() { writeJson('notifications.json', notices.slice(0, Number(settings.notifications.historyLimit) || 100)); }
 function publicState() {
   return { settings, clipboard: clipboardItems, todos, notifications: notices, weather: weatherCache, timers: timerPublic() };
 }
@@ -110,12 +109,22 @@ function matchRule(value, rules) {
   const v = String(value || '').toLowerCase();
   return (rules || []).some(r => r && v.includes(String(r).toLowerCase()));
 }
+function appIcon(filePath) {
+  if (iconCache.has(filePath)) return iconCache.get(filePath);
+  const promise = app.getFileIcon(filePath, { size: 'normal' }).then(icon => icon.isEmpty() ? '' : icon.toDataURL()).catch(() => '');
+  iconCache.set(filePath, promise);
+  return promise;
+}
 function notify(n) {
+  if (n.appPath && !n.icon) {
+    appIcon(n.appPath).then(icon => notify(Object.assign({}, n, { appPath: '', icon })));
+    return;
+  }
   const item = {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     type: boundedText(n.type || 'system', 30), app: boundedText(n.app || n.title || '系统', 160),
     title: boundedText(n.title || '', 200), body: boundedText(n.body || '', 1000), chat: boundedText(n.chat || '', 200),
-    ts: Date.now(), action: n.action || null,
+    icon: boundedText(n.icon || '', 2000000), ts: Date.now(), action: n.action || null,
   };
   if (item.type !== 'system' && item.type !== 'timer' && item.type !== 'todo' && item.type !== 'weather') {
     if (inDnd()) return;
@@ -129,7 +138,7 @@ function notify(n) {
   }
   notices.unshift(item);
   notices = notices.slice(0, Math.max(10, Math.min(300, Number(settings.notifications.historyLimit) || 100)));
-  persistData();
+  saveNotices();
   send('v6-notif', item);
   send('v6-history', notices);
 }
@@ -140,7 +149,7 @@ function handleSystem(m) {
   if (!m) return;
   if (m.foreground) clipWindow = String(m.foreground).toLowerCase();
   if (m.t === 'system') {
-    send('system', m);
+    if (!m.lite) send('system', m);
     const b = m.battery;
     if (b && b.present && !b.charging && Number(b.percent) <= 20 && !lowBatteryNotified) {
       lowBatteryNotified = true;
@@ -153,7 +162,7 @@ function handleSystem(m) {
 }
 function handleNotif(m) {
   if (!m) return;
-  if (m.t === 'notif' && settings.modules.notifications) notify({ type: 'app', app: m.app, title: m.title, body: m.body });
+  if (m.t === 'notif' && settings.modules.notifications) notify({ type: 'app', app: m.app, title: m.title, body: m.body, icon: m.icon });
   else if (m.t === 'ready') C.health('notifications', 'ok', 'Windows 通知只读监听正常');
   else if (m.t === 'log') C.health('notifications', 'warn', '通知数据库暂不可读，将在后台重试');
 }
@@ -172,7 +181,7 @@ function recover(module) {
 
 function requestJson(url) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'SuperIsland/6.0 (Open-Meteo client)' }, timeout: 12000 }, res => {
+    const req = https.get(url, { headers: { 'User-Agent': 'SuperIsland/7.0 (Open-Meteo client)' }, timeout: 12000 }, res => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', d => { if (body.length < 3000000) body += d; });
@@ -218,7 +227,7 @@ function maybeRainAlert(w) {
     const code = Number(w.current.weather_code);
     const raining = isWetCode(code);
     const hourly = w.hourly || {};
-    const times = hourly.time || [], probs = hourly.precipitation_probability || [], codes = hourly.weather_code || [];
+    const times = hourly.time || [], probs = hourly.precipitation_probability || [];
     let maxProb = 0;
     for (let i = 0; i < times.length; i++) {
       const t = new Date(times[i]).getTime();
@@ -331,14 +340,14 @@ function toolCommand(o) {
     else if (o.a === 'pin') { const x = clipboardItems.find(i => i.id === o.id); if (x) x.pinned = !x.pinned; }
     else if (o.a === 'delete') clipboardItems = clipboardItems.filter(i => i.id !== o.id);
     else if (o.a === 'clear') clipboardItems = clipboardItems.filter(i => i.pinned);
-    persistData(); sendState();
+    saveClipboard(); sendState();
   } else if (c === 'todo') {
     if (o.a === 'add' && boundedText(o.text, 300).trim()) todos.unshift({ id: Date.now().toString(36), text: boundedText(o.text, 300).trim(), due: Number(o.due) || 0, done: false, reminded: false });
     else if (o.a === 'toggle') { const x = todos.find(i => i.id === o.id); if (x) x.done = !x.done; }
     else if (o.a === 'delete') todos = todos.filter(i => i.id !== o.id);
     else if (o.a === 'clearDone') todos = todos.filter(i => !i.done);
-    todos = todos.slice(0, 200); persistData(); sendState();
-  } else if (c === 'notice-clear') { notices = []; persistData(); sendState(); }
+    todos = todos.slice(0, 200); saveTodos(); sendState();
+  } else if (c === 'notice-clear') { notices = []; saveNotices(); sendState(); }
   else if (c === 'settings') {
     settings = merge(settings, o.patch || {});
     settings.clipboard.limit = Math.max(5, Math.min(100, Number(settings.clipboard.limit) || 30));
@@ -355,12 +364,15 @@ function toolCommand(o) {
     else if (o.a === 'fullscreen') settings.game.fullscreenHide = !!o.value;
     saveSettings(); sendState();
   } else if (c === 'system') systemCommand(o);
+  else if (c === 'system-panel') systemCommand({ a: 'panel', active: !!o.active });
   else if (c === 'weather') refreshWeather();
   else if (c === 'lyrics') {
     const q = boundedText(o.query, 300); if (q) shell.openExternal('https://www.bing.com/search?q=' + encodeURIComponent(q + ' 歌词'));
   } else if (c === 'clear-art') {
     try { fs.unlinkSync(file('art.json')); } catch (_) {}
     send('art-cleared', {});
+  } else if (c === 'clear-lyrics') {
+    if (C.clearLyrics) C.clearLyrics();
   }
 }
 async function toolInvoke(_event, o) {
@@ -396,35 +408,54 @@ function init(context) {
   loadTimers(); syncGameConfig();
   ipcMain.on('tool-cmd', (_e, o) => toolCommand(o));
   ipcMain.handle('tool-invoke', toolInvoke);
+  let tickCount = 0;
   setInterval(async () => {
-    if (settings.modules.clipboard && !clipBusy) {
-      clipBusy = true;
-      try {
-        const text = await clipboard.readText();
-        if (text && text !== lastClip && !matchRule(clipWindow, settings.clipboard.exclude)) {
-          lastClip = text;
-          const clean = boundedText(text, 20000);
-          const old = clipboardItems.find(x => x.text === clean);
-          const pinned = old && old.pinned;
-          clipboardItems = clipboardItems.filter(x => x.text !== clean);
-          clipboardItems.unshift({ id: Date.now().toString(36), text: clean, ts: Date.now(), pinned: !!pinned });
-          const limit = Number(settings.clipboard.limit) || 30;
-          const pinnedItems = clipboardItems.filter(x => x.pinned).slice(0, limit);
-          const normal = clipboardItems.filter(x => !x.pinned).slice(0, limit);
-          clipboardItems = [...pinnedItems, ...normal].sort((a, b) => b.ts - a.ts);
-          persistData(); send('v6-clipboard', clipboardItems);
+    tickCount++;
+    // 剪贴板与待办：每秒检查一次（降低系统剪贴板锁开销）
+    if (tickCount % 2 === 0) {
+      if (settings.modules.clipboard && !clipBusy) {
+        clipBusy = true;
+        try {
+          const text = clipboard.readText();
+          if (text && text !== lastClip && !matchRule(clipWindow, settings.clipboard.exclude)) {
+            lastClip = text;
+            const clean = boundedText(text, 20000);
+            const old = clipboardItems.find(x => x.text === clean);
+            const pinned = old && old.pinned;
+            clipboardItems = clipboardItems.filter(x => x.text !== clean);
+            clipboardItems.unshift({ id: Date.now().toString(36), text: clean, ts: Date.now(), pinned: !!pinned });
+            const limit = Number(settings.clipboard.limit) || 30;
+            const pinnedItems = clipboardItems.filter(x => x.pinned).slice(0, limit);
+            const normal = clipboardItems.filter(x => !x.pinned).slice(0, limit);
+            clipboardItems = [...pinnedItems, ...normal].sort((a, b) => b.ts - a.ts);
+            saveClipboard(); send('v6-clipboard', clipboardItems);
+          }
+        } catch (_) {} finally { clipBusy = false; }
+      }
+      if (todos.length) {
+        const now = Date.now();
+        let todoDirty = false;
+        for (const t of todos) {
+          if (!t.done && t.due && !t.reminded && t.due <= now) {
+            t.reminded = true;
+            todoDirty = true;
+            notify({ type: 'todo', app: '待办', title: '待办到期', body: t.text });
+          }
         }
-      } catch (_) {} finally { clipBusy = false; }
+        if (todoDirty) saveTodos();
+      }
     }
-    const pub = timerPublic();
-    if (timer.running && pub.timer.remaining <= 0) {
-      timer.running = false; timer.remaining = 0; saveTimers();
-      notify({ type: 'timer', app: '倒计时', title: '时间到', body: `${Math.round(timer.duration / 60000) || 1} 分钟倒计时结束。` });
+    // 仅在倒计时或秒表运行时才推送 v6-timer，空闲时零 IPC 唤醒渲染进程
+    if (timer.running || stopwatch.running) {
+      const pub = timerPublic();
+      if (timer.running && pub.timer.remaining <= 0) {
+        timer.running = false; timer.remaining = 0; saveTimers();
+        notify({ type: 'timer', app: '倒计时', title: '时间到', body: `${Math.round(timer.duration / 60000) || 1} 分钟倒计时结束。` });
+        send('v6-timer', timerPublic());
+      } else {
+        send('v6-timer', pub);
+      }
     }
-    for (const t of todos) {
-      if (!t.done && t.due && !t.reminded && t.due <= Date.now()) { t.reminded = true; notify({ type: 'todo', app: '待办', title: '待办到期', body: t.text }); }
-    }
-    send('v6-timer', pub);
   }, 500);
   setInterval(() => { if (settings.modules.weather) refreshWeather(); }, Math.max(10, Number(settings.weather.refreshMinutes) || 30) * 60000).unref();
   setTimeout(() => { sendState(); if (settings.modules.weather) refreshWeather(); }, 600);

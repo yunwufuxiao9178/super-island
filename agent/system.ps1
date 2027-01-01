@@ -192,61 +192,105 @@ function Set-Radio($kind, [bool]$on) {
 }
 
 $script:lastSeq = [long]-1
-try { if (Test-Path $cmdFile) { $o=(Get-Content $cmdFile -Raw)|ConvertFrom-Json; $script:lastSeq=[long]$o.seq } } catch { }
+$script:lastCmdTicks = [long]-1
+$script:panelActive = $false
+$script:panelActiveUntil = [datetime]::MinValue
+try {
+  if (Test-Path $cmdFile) {
+    $fi0 = Get-Item -LiteralPath $cmdFile -ErrorAction Stop
+    $script:lastCmdTicks = $fi0.LastWriteTimeUtc.Ticks
+    $o = (Get-Content -LiteralPath $cmdFile -Raw -Encoding UTF8) | ConvertFrom-Json
+    $script:lastSeq = [long]$o.seq
+  }
+} catch { }
 function Check-Command {
-  if (-not (Test-Path $cmdFile)) { return }
+  if (-not (Test-Path $cmdFile)) { return $false }
   try {
-    $o=(Get-Content $cmdFile -Raw -ErrorAction Stop)|ConvertFrom-Json -ErrorAction Stop
-    $seq=[long]$o.seq; if ($seq -le $script:lastSeq) { return }; $script:lastSeq=$seq
+    $fi = Get-Item -LiteralPath $cmdFile -ErrorAction Stop
+    if ($fi.LastWriteTimeUtc.Ticks -eq $script:lastCmdTicks) { return $false }
+    $script:lastCmdTicks = $fi.LastWriteTimeUtc.Ticks
+    $o = (Get-Content -LiteralPath $cmdFile -Raw -Encoding UTF8 -ErrorAction Stop) | ConvertFrom-Json -ErrorAction Stop
+    $seq = [long]$o.seq; if ($seq -le $script:lastSeq) { return $false }; $script:lastSeq = $seq
     switch ([string]$o.a) {
-      'volume' { $ok=[IslandSystemNative]::SetVolume([single]$o.v); if (-not $ok) { Emit @{ t='action'; ok=$false; msg='音量接口不可用，请检查默认播放设备' } } }
-      'mute' { $ok=[IslandSystemNative]::SetMute([bool]$o.v); if (-not $ok) { Emit @{ t='action'; ok=$false; msg='系统静音被设备拒绝，请用任务栏音量' } } }
-      'brightness' { $ok = Set-Brightness ([int]$o.v); if (-not $ok) { Emit @{ t='action'; ok=$false; msg='当前显示器不支持亮度接口，请使用显示器或 Windows 设置' } } }
-      'radio' { $ok = Set-Radio ([string]$o.kind) ([bool]$o.v); $script:lastRadios = Get-Radios; if (-not $ok) { Emit @{ t='action'; ok=$false; msg='无线开关被 Windows 策略或驱动拒绝，请使用系统设置' } } }
-      'power' { $scheme=if ($o.v -eq 'saver') {'SCHEME_MIN'} elseif ($o.v -eq 'high') {'SCHEME_MAX'} else {'SCHEME_BALANCED'}; Start-Process powercfg.exe -ArgumentList @('/setactive',$scheme) -WindowStyle Hidden -Wait }
+      'panel' {
+        $script:panelActive = [bool]$o.active
+        $script:panelActiveUntil = if ($script:panelActive) { (Get-Date).AddSeconds(120) } else { [datetime]::MinValue }
+        return $script:panelActive
+      }
+      'volume' { $ok=[IslandSystemNative]::SetVolume([single]$o.v); if (-not $ok) { Emit @{ t='action'; ok=$false; msg='音量接口不可用，请检查默认播放设备' } }; return $true }
+      'mute' { $ok=[IslandSystemNative]::SetMute([bool]$o.v); if (-not $ok) { Emit @{ t='action'; ok=$false; msg='系统静音被设备拒绝，请用任务栏音量' } }; return $true }
+      'brightness' { $ok = Set-Brightness ([int]$o.v); if (-not $ok) { Emit @{ t='action'; ok=$false; msg='当前显示器不支持亮度接口，请使用显示器或 Windows 设置' } }; return $true }
+      'radio' { $ok = Set-Radio ([string]$o.kind) ([bool]$o.v); $script:lastRadios = Get-Radios; if (-not $ok) { Emit @{ t='action'; ok=$false; msg='无线开关被 Windows 策略或驱动拒绝，请使用系统设置' } }; return $true }
+      'power' { $scheme=if ($o.v -eq 'saver') {'SCHEME_MIN'} elseif ($o.v -eq 'high') {'SCHEME_MAX'} else {'SCHEME_BALANCED'}; Start-Process powercfg.exe -ArgumentList @('/setactive',$scheme) -WindowStyle Hidden -Wait; return $true }
       'night' { Start-Process explorer.exe -ArgumentList 'ms-settings:nightlight' }
       'wifi-settings' { Start-Process explorer.exe -ArgumentList 'ms-settings:network-wifi' }
       'bluetooth-settings' { Start-Process explorer.exe -ArgumentList 'ms-settings:bluetooth' }
     }
   } catch { }
+  return $false
 }
 
 Emit @{ t='ready'; pid=$PID }
 $hasNative = $true
 try { $null = [IslandSystemNative] } catch { $hasNative = $false }
-$tick=0
-$lastEmit=[datetime]::MinValue
-# 重活（WMI/WinRT/性能计数器）一次只做一个，分摊到 15 个采样槽里，
-# 否则一轮里连做几件会让主循环卡住 1-2 秒，音量命令跟着一起等。
-$script:lastBat=Get-Battery
-$script:lastBrightness=Get-Brightness
-$script:lastRadios=Get-Radios
-$script:lastDisk=Get-Disk
-$script:lastTemp=Get-Temperature
-$script:lastGpu=$null
+$tick = 0
+$lastEmit = [datetime]::MinValue
+$lastBatAt = [datetime]::MinValue
+$script:lastBat = Get-Battery
+$script:lastBrightness = $null
+$script:lastRadios = @()
+$script:lastDisk = $null
+$script:lastTemp = $null
+$script:lastGpu = $null
+$script:hasActiveInit = $false
+
 while ($true) {
   if (Test-Path $stopFlag) { break }
-  # 命令每 150ms 看一次：音量/静音/电源随手生效，不再等采样周期
-  Check-Command
-  if (((Get-Date) - $lastEmit).TotalMilliseconds -ge 1900) {
-    $lastEmit = Get-Date
-    switch ($tick % 15) {
-      0  { $script:lastGpu = Get-Gpu }
-      3  { $script:lastBrightness = Get-Brightness }
-      6  { $script:lastRadios = Get-Radios }
-      9  { $script:lastBat = Get-Battery }
-      12 { $script:lastTemp = Get-Temperature; $script:lastDisk = Get-Disk }
+  $cmdRefresh = Check-Command
+  $now = Get-Date
+  if ($script:panelActive -and $now -gt $script:panelActiveUntil) { $script:panelActive = $false }
+
+  if ($script:panelActive) {
+    if ($cmdRefresh -or ($now - $lastEmit).TotalMilliseconds -ge 1900) {
+      $lastEmit = $now
+      if (-not $script:hasActiveInit) {
+        $script:hasActiveInit = $true
+        $script:lastBrightness = Get-Brightness
+        $script:lastRadios = Get-Radios
+        $script:lastDisk = Get-Disk
+        $script:lastTemp = Get-Temperature
+      } else {
+        switch ($tick % 15) {
+          0  { $script:lastGpu = Get-Gpu }
+          3  { $script:lastBrightness = Get-Brightness }
+          6  { $script:lastRadios = Get-Radios }
+          9  { $script:lastBat = Get-Battery; $lastBatAt = $now }
+          12 { $script:lastTemp = Get-Temperature; $script:lastDisk = Get-Disk }
+        }
+      }
+      $mem = Get-Memory; $net = Get-NetworkRates
+      $fg = ''; $vol = -1.0; $muted = $false
+      if ($hasNative) { try { $fg=[IslandSystemNative]::Foreground(); $vol=[IslandSystemNative]::GetVolume(); $muted=[IslandSystemNative]::GetMute() } catch { } }
+      Emit @{
+        t='system'; ts=$now.ToString('o'); foreground=$fg;
+        volume=[Math]::Round($vol,3); muted=$muted; brightness=$script:lastBrightness;
+        battery=$script:lastBat; memory=$mem; cpu=(Get-Cpu); gpu=$script:lastGpu; network=@{down=$net[0];up=$net[1]}; disk=$script:lastDisk; temperature=$script:lastTemp; radios=$script:lastRadios
+      }
+      $tick++
     }
-    $mem=Get-Memory; $net=Get-NetworkRates
-    $fg=''; $vol=-1.0; $muted=$false
-    if ($hasNative) { try { $fg=[IslandSystemNative]::Foreground(); $vol=[IslandSystemNative]::GetVolume(); $muted=[IslandSystemNative]::GetMute() } catch { } }
-    $payload=@{
-      t='system'; ts=(Get-Date).ToString('o'); foreground=$fg;
-      volume=[Math]::Round($vol,3); muted=$muted; brightness=$script:lastBrightness;
-      battery=$script:lastBat; memory=$mem; cpu=(Get-Cpu); gpu=$script:lastGpu; network=@{down=$net[0];up=$net[1]}; disk=$script:lastDisk; temperature=$script:lastTemp; radios=$script:lastRadios
+    Start-Sleep -Milliseconds 150
+  } else {
+    # 空闲态：每 5 秒仅查前台进程名（P/Invoke，微秒级）+ 每 60 秒查一次电池，省掉 90%+ CPU
+    if (($now - $lastEmit).TotalMilliseconds -ge 5000) {
+      $lastEmit = $now
+      if (($now - $lastBatAt).TotalSeconds -ge 60) {
+        $lastBatAt = $now
+        $script:lastBat = Get-Battery
+      }
+      $fg = ''
+      if ($hasNative) { try { $fg = [IslandSystemNative]::Foreground() } catch { } }
+      Emit @{ t='system'; lite=$true; ts=$now.ToString('o'); foreground=$fg; battery=$script:lastBat }
     }
-    Emit $payload
-    $tick++
+    Start-Sleep -Milliseconds 250
   }
-  Start-Sleep -Milliseconds 80
 }

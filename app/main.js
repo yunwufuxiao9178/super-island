@@ -2,11 +2,12 @@
 const { app, BrowserWindow, screen, ipcMain, clipboard, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
 const featureModule = require('./features.cjs');
 const healthModule = require('./health.cjs');
+const lyricsModule = require('./lyrics.cjs');
 try { app.setName('SuperIslandV6'); } catch (_) {}
 let features = null;
+let lyrics = null;
 
 const ROOT = path.join(__dirname, '..');
 const BRIDGE = path.join(ROOT, '.bridge');
@@ -19,7 +20,7 @@ function appendLog(file, line) {
   try { fs.appendFileSync(file, line); } catch (_) {}
 }
 function b(s) { appendLog(BOOTLOG, new Date().toISOString() + ' ' + s + '\n'); }
-b('main.js loaded v6.1.1');
+b('main.js loaded v7.0.0');
 process.on('uncaughtException', (e) => b('uncaught ' + (e && e.stack || e)));
 process.on('unhandledRejection', (e) => b('unhandled ' + (e && e.stack || e)));
 const WIN_W = 780;
@@ -35,10 +36,15 @@ try { fs.unlinkSync(path.join(BRIDGE, 'stop.flag')); } catch (e) {}
 
 let win = null;
 let seq = Date.now(); // 同 features.cjs：用时间戳起步，避免重启后新命令序号小于侧车残留的 lastSeq
+const WINDOW_STATE = path.join(BRIDGE, 'window-state.json');
 let anchorDisplayId = null;
+try {
+  const saved = JSON.parse(fs.readFileSync(WINDOW_STATE, 'utf8'));
+  if (saved && Number.isFinite(saved.displayId)) anchorDisplayId = saved.displayId;
+} catch (e) {}
 let hitInside = null;
 let lastArtPayload = null;
-const children = [];
+let lastMediaPayload = null;
 
 function log(...a) {
   appendLog(path.join(BRIDGE, 'main.log'), `[${new Date().toISOString()}] ${a.join(' ')}\n`);
@@ -72,7 +78,10 @@ function sameBounds(a, b) {
 
 function placeWindowOnDisplay(d) {
   if (!win || win.isDestroyed() || !d) return;
-  anchorDisplayId = d.id;
+  if (anchorDisplayId !== d.id) {
+    anchorDisplayId = d.id;
+    try { fs.writeFileSync(WINDOW_STATE, JSON.stringify({ displayId: d.id })); } catch (e) { log('window state save fail', e.message); }
+  }
   const next = boundsForDisplay(d);
   if (!sameBounds(win.getBounds(), next)) {
     win.setBounds(next);
@@ -92,7 +101,7 @@ function ensureWindowPlacement(useCursor) {
 }
 
 function createWindow() {
-  const d = screen.getPrimaryDisplay();
+  const d = screen.getAllDisplays().find((item) => item.id === anchorDisplayId) || screen.getPrimaryDisplay();
   const initial = boundsForDisplay(d);
   anchorDisplayId = d.id;
   win = new BrowserWindow({
@@ -138,11 +147,11 @@ function createWindow() {
     log('window shown', JSON.stringify(win.getBounds()));
   });
   win.webContents.on('did-finish-load', () => {
-    // 页面热重载后立即恢复封面和模块状态，不再等封面助手下一次触碰文件。
+    // 页面热重载后立即恢复封面、媒体、歌词和模块状态，不再等侧车下一次上报。
+    if (lastMediaPayload) send('media', lastMediaPayload);
     if (lastArtPayload) send('art', lastArtPayload);
+    if (lyrics) lyrics.resend();
     health.resend();
-    // 热重载 / 渲染进程崩溃恢复后，把 V6 的配置与历史重新推一遍；
-    // 否则设置、天气、剪贴板这些要等下一次状态变化才会出现。
     try { if (features) send('v6-state', features.publicState()); } catch (e) { log('resend state fail ' + e.message); }
   });
   // 渲染进程如果崩了，窗口会变成一整块黑；自动 reload 一次兜底
@@ -155,7 +164,8 @@ function createWindow() {
 
 function writeCmd(obj) {
   try {
-    fs.writeFileSync(path.join(BRIDGE, 'cmd.json'), JSON.stringify(Object.assign({ seq: Date.now() }, obj)));
+    seq += 1;
+    fs.writeFileSync(path.join(BRIDGE, 'cmd.json'), JSON.stringify(Object.assign({ seq }, obj)));
   } catch (e) { log('writeCmd fail', e.message); }
 }
 
@@ -254,7 +264,7 @@ function startBridgeWatch() {
     jsonlTails.forEach(scheduleJsonlTail);
     pollArt();
     pollGameHealth();
-  }, 1000);
+  }, 2000);
   setInterval(() => {
     for (const module of health.tick()) {
       if (features) features.recover(module);
@@ -265,7 +275,15 @@ function startBridgeWatch() {
 function startSidecars() {
   tailJsonl(path.join(BRIDGE, 'media.jsonl'), (msg) => {
     noteSidecar('media');
-    if (msg.t === 'media') { send('media', msg); sendHealth('media', 'ok', '媒体后台正常'); }
+    if (msg.t === 'media') {
+      lastMediaPayload = msg;
+      send('media', msg);
+      sendHealth('media', 'ok', '媒体后台正常');
+      if (lyrics) {
+        if (msg.title) lyrics.lookup({ title: msg.title, artist: msg.artist || '', album: msg.album || '', dur: msg.dur || 0 });
+        else lyrics.lookup({ title: '' });
+      }
+    }
     else if (msg.t === 'dsh') send('dsh', msg);
     else if (msg.t === 'click') onGlobalClick(msg.x, msg.y);
     else if (msg.t === 'ready') sendHealth('media', 'ok', '媒体后台正常');
@@ -289,7 +307,7 @@ function startSidecars() {
   tailJsonl(path.join(BRIDGE, 'wechat.jsonl'), (msg) => {
     noteSidecar('wechat');
     if (msg && msg.t === 'wechat') {
-      if (features) features.notify({ type: 'wechat', app: '微信', title: msg.chat || msg.title || '微信', body: msg.body || msg.title || '', chat: msg.chat || '', action: { kind: 'wechat', chat: msg.chat || '' } });
+      if (features) features.notify({ type: 'wechat', app: '微信', title: msg.chat || msg.title || '微信', body: msg.body || msg.title || '', chat: msg.chat || '', appPath: msg.appPath || '', action: { kind: 'wechat', chat: msg.chat || '' } });
     }
     else if (msg && msg.t === 'health') sendHealth(msg.module || 'wechat', msg.status, msg.message);
     else if (msg && msg.t === 'ready') sendHealth('wechat', 'starting', '正在检测微信窗口');
@@ -399,7 +417,7 @@ function startHitWatch() {
             hitInside = inside;
             win.setIgnoreMouseEvents(!inside, { forward: true });
           }
-          delay = inside ? 50 : 200; // cursor-move 事件优先，轮询仅作低频兜底
+          delay = inside ? 60 : 250; // cursor-move 事件优先，轮询仅作低频兜底
         }
       }
     } catch (e) { delay = 100; }
@@ -487,7 +505,8 @@ if (!gotLock) {
     b('whenReady fired');
     b('creating window');
     createWindow();
-    features = featureModule.init({ app, ROOT, BRIDGE, send, log, health: sendHealth });
+    lyrics = lyricsModule.createLyricsService({ BRIDGE, send, log });
+    features = featureModule.init({ app, ROOT, BRIDGE, send, log, health: sendHealth, clearLyrics: () => lyrics.clearCache() });
     health.start();
     try {
       powerMonitor.on('suspend', () => log('system suspend'));
@@ -512,7 +531,7 @@ if (!gotLock) {
               await new Promise((resolve) => setTimeout(resolve, 1600));
             }
             if (process.env.SUPER_ISLAND_SMOKE_V6 === '1') {
-              const tools = ['system', 'monitor', 'timer', 'clipboard', 'launcher', 'weather', 'notifications', 'game', 'screenshot', 'todo', 'settings'];
+              const tools = ['system', 'monitor', 'timer', 'clipboard', 'launcher', 'weather', 'notifications', 'game', 'screenshot', 'todo', 'settings', 'clockStyle'];
               for (const tool of tools) {
                 await win.webContents.executeJavaScript(`openTool(${JSON.stringify(tool)})`);
                 await new Promise((resolve) => setTimeout(resolve, 650));
@@ -522,6 +541,22 @@ if (!gotLock) {
                 log('v6 tool smoke', tool, JSON.stringify(info));
               }
               await win.webContents.executeJavaScript('backToMenu()');
+            }
+            if (process.env.SUPER_ISLAND_SMOKE_CLOCK === '1') {
+              const originalStyle = await win.webContents.executeJavaScript("setting('appearance.clockStyle','digital')");
+              await win.webContents.executeJavaScript("setView('menuFull');document.querySelector('[data-act=clockStyle]').click()");
+              await new Promise((resolve) => setTimeout(resolve, 1000));
+              fs.writeFileSync(path.join(BRIDGE, 'smoke-clock-style.png'), (await win.webContents.capturePage()).toPNG());
+              await win.webContents.executeJavaScript("document.querySelector('[data-v6=clock-style][data-value=analog]').click()");
+              await new Promise((resolve) => setTimeout(resolve, 800));
+              const clockResult = await win.webContents.executeJavaScript("({style:setting('appearance.clockStyle','digital'),analog:islandEl.classList.contains('clock-analog'),width:GEO.clock.w,selected:document.querySelector('[data-value=analog]').classList.contains('sel')})");
+              log('clock style smoke', JSON.stringify(clockResult));
+              if (clockResult.style !== 'analog' || !clockResult.analog || clockResult.width !== 56 || !clockResult.selected) throw new Error('Clock style smoke failed');
+              await win.webContents.executeJavaScript('closeCard()');
+              await new Promise((resolve) => setTimeout(resolve, 1200));
+              fs.writeFileSync(path.join(BRIDGE, 'smoke-clock-analog.png'), (await win.webContents.capturePage()).toPNG());
+              await win.webContents.executeJavaScript(`patchSetting('appearance.clockStyle',${JSON.stringify(originalStyle)})`);
+              await new Promise((resolve) => setTimeout(resolve, 1200));
             }
             if (process.env.SUPER_ISLAND_SMOKE_ACTIONS === '1') {
               await win.webContents.executeJavaScript("api.toolCmd({c:'timer',a:'cancel'});api.toolCmd({c:'stopwatch',a:'reset'});api.toolCmd({c:'notice-clear'});api.toolCmd({c:'timer',a:'start',ms:1200});api.toolCmd({c:'stopwatch',a:'start'});api.toolCmd({c:'todo',a:'add',text:'__V6_TEST_TODO__'});api.toolCmd({c:'apps',a:'add',name:'__V6_TEST_APP__',value:'https://example.com'});api.toolCmd({c:'game',a:'addName',value:'__V6_TEST_GAME__'})");
@@ -555,7 +590,6 @@ if (!gotLock) {
 
   app.on('window-all-closed', () => {
     if (hasLock) { try { fs.writeFileSync(path.join(BRIDGE, 'stop.flag'), '1'); } catch (e) {} }
-    children.forEach((c) => { try { c.kill(); } catch (_) {} });
     app.quit();
   });
 }

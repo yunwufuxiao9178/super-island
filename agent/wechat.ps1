@@ -303,9 +303,12 @@ while ($true) {
                 $pu = 0
                 if ($prev) { $pu = [int]$prev.u }
                 if ($r.unread -gt $pu -and -not $r.muted -and -not $r.official) {
+                    $appPath = ''
+                    try { $appPath = (Get-Process -Name Weixin,WeChat -ErrorAction SilentlyContinue | Select-Object -First 1).Path } catch { }
                     Emit @{
                         t      = 'wechat'
                         app    = 'wechat'
+                        appPath = $appPath
                         chat   = $r.chat
                         body   = $r.summary
                         unread = $r.unread
@@ -351,7 +354,7 @@ while ($true) {
     } catch { }
 
     if (((Get-Date) - $heartbeatAt).TotalSeconds -ge 10) { $heartbeatAt = Get-Date; Emit @{ t = 'heartbeat'; ts = (Get-Date).ToString('o') } }
-    Start-Sleep -Milliseconds 2000
+    Start-Sleep -Milliseconds $(if ($rows.Count -gt 0) { 2500 } else { 4000 })
 }
 
 exit 0

@@ -1712,14 +1712,14 @@ while ($true) {
     catch { }
 
     if ($pollWatch.ElapsedMilliseconds -ge $nextPollMs) {
-        $nextPollMs = $pollWatch.ElapsedMilliseconds + 3000
+        $nextPollMs = $pollWatch.ElapsedMilliseconds + 5000
         try { Invoke-Poll } catch { Write-Log ('poll failed: ' + $_.Exception.Message) }
     }
     if ($pollWatch.ElapsedMilliseconds -ge $nextHeartbeatMs) {
         $nextHeartbeatMs = $pollWatch.ElapsedMilliseconds + 10000
         Write-ProtocolObject @{ t = 'ping'; ts = (Get-Date).ToString('o') }
     }
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 250
 }
 
 exit 0

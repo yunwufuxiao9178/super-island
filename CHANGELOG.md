@@ -1,5 +1,34 @@
 # 更新记录
 
+## V7.0.0（2027-01-01）
+
+Super Island V7.0.0：清理冗余、降低空闲开销、重做过渡动画，并加入实时歌词。
+
+### 架构与清理
+
+- **渲染层解耦**：移除 `v6.js` 对 `island.js` 的 7 处 monkey-patch（`v5BaseView` / `v5CurrentView` 等）和重复 `GEO` 定义，改为 `window.__islandHooks` 显式接入。
+- **清理死代码与废弃通道**：移除 `main.js` 未使用的 `children` / `spawn`、`preload.js` 与 `island.js` 废弃的 `wechat` / `notif` 通道及 `showNotifCard`、`v6.js` 残留的 `launcherItems` / `launcherTimer`、`style.css` 废弃的 `#mcSessions` 与重复声明、`media.ps1` 冗余调试与未用变量。
+- **持久化拆分**：`features.cjs` 将每次写三份 JSON 的 `persistData()` 拆为 `saveClipboard` / `saveTodos` / `saveNotices`，按需单文件落盘。
+
+### 性能
+
+- **渲染与 GPU**：修复隐藏态 `.eq i` 仍 24 小时执行 height 动画的 GPU 泄漏；`frame()` 改用纯数学坐标与热区脏值去重，消除每帧 `offsetWidth` / `getBoundingClientRect` 强制回流；移除 250ms 热区、100ms 计时器、1000ms 迷你条等常驻空转定时器；`features.cjs` 仅在计时器/秒表运行时推送 `v6-timer`。
+- **系统采样**（`agent/system.ps1`）：`Check-Command` 增加 mtime 缓存；仅打开「系统与电源 / 性能监控」时 2s 全量采样，平时 5s 只查前台进程、60s 查电池。
+- **游戏守卫**（`agent/game-watch.ps1`）：用 `.bridge/island.lock` 的 PID 检测替代每 2s WMI 查询；HashSet 查进程名并跳过无窗口非游戏进程的 `MainModule` 开销；`games.json` 按 mtime 缓存，状态无变化 15s 才写盘。
+- **媒体 / 通知 / 其它**：`media.ps1` 用 P/Invoke `GetCursorPos` 替代每次点击加载 WinForms，非播放态差异去重，已有 `island-art.exe` 时不重复塞 base64 封面；`notif.cjs` 检查 DB/WAL mtime 并复用 prepared statement；`display.ps1`、`wechat.ps1` 轮询降频。
+- **按需运行**：歌词/播放进度仅在播放且页面可见时推进，暂停零开销；系统与性能面板关闭后停止高频采样；剪贴板与待办检查降为每秒一次。
+
+### 动效
+
+- **240Hz 子步进弹簧**：固定 1/240s 子步长积分，消除不同刷新率与高刚度下的数值抖动；按场景拆为 `expand`（微弹性展开）、`collapse`（临界阻尼收拢）、`resize`（歌词句长柔滑伸缩）三套预设，移除互相踩踏的多个 `setTimeout` 改参。
+- **GPU 合成层过渡**：移除 `.morphing` 黑屏遮罩、`.instant` 硬切和 `filter: blur(1.2px)`，改用 `.content` 的 `opacity + scale + visibility` 过渡，`#row` 使用 `translate3d`。
+
+### 实时歌词与体验
+
+- **歌词引擎**（`app/lyrics.cjs`）：零依赖，支持网易云音乐 + LRCLIB 双源（按语种智能优先与自动回退）、完整 LRC 多时间戳与 `[offset]` 解析、内存 LRU + `.bridge/lyrics-cache/` 持久化缓存、防切歌竞态。
+- **精准同步**：`media.ps1` 结合 SMTC `TimelineProperties.LastUpdatedTime` 校准实时播放位置并输出 `posAt`；渲染层播放时以 150ms 轻量二分查找卡点（暂停自动休眠）。胶囊宽度按当前句长在 168–360px 平滑自适应，超长句自动滚动；单击胶囊切回时间，右键打开音乐卡。
+- **其它**：新增指针表盘时钟样式、通知应用图标（AUMID 回退）、窗口位置记忆、待办到期提醒；设置增加默认视图、动画速度、歌词开关与歌词/封面缓存清理。
+
 ## V6.1.1（2026-12-16）
 
 修掉后台健康黄点「睡一觉就亮、亮起就不灭」的毛病。

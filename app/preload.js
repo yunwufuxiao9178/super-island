@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld('island', {
   recenter: () => ipcRenderer.send('recenter'),
   log: (s) => ipcRenderer.send('log', String(s)),
   on: (channel, cb) => {
-    const allowed = ['media', 'dsh', 'display', 'notif', 'wechat', 'global-click', 'art', 'revive', 'health', 'game', 'system', 'weather', 'settings', 'v6-state', 'v6-notif', 'v6-history', 'v6-timer', 'v6-clipboard', 'art-cleared', 'system-action'];
+    const allowed = ['media', 'dsh', 'display', 'global-click', 'art', 'lyrics', 'revive', 'health', 'game', 'system', 'weather', 'settings', 'v6-state', 'v6-notif', 'v6-history', 'v6-timer', 'v6-clipboard', 'art-cleared', 'system-action'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => cb(payload));
   },

@@ -11,7 +11,7 @@ $bridgeDir = Join-Path $PSScriptRoot '..\.bridge'
 $bridgeDir = [System.IO.Path]::GetFullPath($bridgeDir)
 if (-not (Test-Path $bridgeDir)) { New-Item -ItemType Directory -Path $bridgeDir -Force | Out-Null }
 $cmdFile = Join-Path $bridgeDir 'cmd.json'
-$stateFile = Join-Path $bridgeDir 'media-state.json'
+$hasArtHelper = Test-Path (Join-Path $PSScriptRoot 'art\dist\island-art.exe')
 
 $script:evtFile = Join-Path $bridgeDir 'media.jsonl'
 $script:utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -40,6 +40,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 public static class IslandNative {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll")]
+  public static extern bool GetCursorPos(out POINT pt);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
   [DllImport("user32.dll")]
@@ -299,9 +303,6 @@ function Get-Mgr {
   return $script:mgr
 }
 
-$script:artKey = ''
-$script:artData = $null
-
 function Get-ArtDataUrl($thumb) {
   try {
     $stream = Await ($thumb.OpenReadAsync()) $T_Stream
@@ -376,18 +377,12 @@ function Get-DshTitle {
     [void][IslandNative]::GetWindowText($script:dshHwnd, $sb, $sb.Capacity)
     if ($sb.Length -gt 0) { return $sb.ToString() }
   }
-  if (([datetime]::UtcNow - $script:dshHwndAge).TotalSeconds -lt 3) { return '' }
+  if (([datetime]::UtcNow - $script:dshHwndAge).TotalSeconds -lt 5) { return '' }
   $script:dshHwndAge = [datetime]::UtcNow
   $script:dshHwnd = [IntPtr]::Zero
-  $all = @(Get-Process -ErrorAction SilentlyContinue)
-  $proc = $all |
+  $proc = Get-Process -ErrorAction SilentlyContinue |
     Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.MainWindowTitle -like '*DeepSeek Harness*' } |
     Select-Object -First 1
-  if (-not $script:dbg) {
-    $script:dbg = 1
-    $titles = ($all | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 6 | ForEach-Object { $_.ProcessName + ':' + $_.MainWindowTitle }) -join ' | '
-    Send-Line @{ t = 'debug'; count = $all.Count; titles = $titles }
-  }
   if ($null -ne $proc) { $script:dshHwnd = $proc.MainWindowHandle }
   if ($script:dshHwnd -ne [IntPtr]::Zero) {
     $sb = New-Object System.Text.StringBuilder 1024
@@ -425,13 +420,22 @@ function Update-DshState {
 # ---------------- media poll ----------------
 $script:lastArtKey = ''
 $script:lastMediaPlaying = $false
-function Poll-Media {
+$script:lastMediaSig = ''
+$script:lastMediaSentAt = [datetime]::MinValue
+function Poll-Media([bool]$Force = $false) {
   $mgr = Get-Mgr
   if ($null -eq $mgr) { $script:lastMediaPlaying = $false; Send-Line @{ t = 'media'; ok = $false }; return }
   $s = Select-Session $mgr
+  $nowUtc = [datetime]::UtcNow
   if ($null -eq $s) {
     $script:lastMediaPlaying = $false
-    Send-Line @{ t = 'media'; ok = $true; playing = $false; status = 'none'; title = ''; artist = ''; album = ''; appId = ''; pos = 0; dur = 0; vol = (Read-Volume ''); muted = [IslandNative]::GetMute(); artKey = '' }
+    $vol0 = Read-Volume ''
+    $mut0 = [IslandNative]::GetMute()
+    $sig0 = "none|$vol0|$mut0"
+    if (-not $Force -and $sig0 -eq $script:lastMediaSig -and ($nowUtc - $script:lastMediaSentAt).TotalSeconds -lt 10) { return }
+    $script:lastMediaSig = $sig0
+    $script:lastMediaSentAt = $nowUtc
+    Send-Line @{ t = 'media'; ok = $true; playing = $false; status = 'none'; title = ''; artist = ''; album = ''; appId = ''; pos = 0; dur = 0; posAt = 0; vol = $vol0; muted = $mut0; artKey = '' }
     return
   }
   $out = @{ t = 'media'; ok = $true; sessions = (Get-SessionList $mgr) }
@@ -451,25 +455,47 @@ function Poll-Media {
     $out.artist = [string]$p.Artist
     $out.album = [string]$p.AlbumTitle
     $key = $out.title + '|' + $out.artist
-    if ($key -ne $script:lastArtKey -and $null -ne $p.Thumbnail) {
+    if (-not $hasArtHelper -and $key -ne $script:lastArtKey -and $null -ne $p.Thumbnail) {
       $art = Get-ArtDataUrl $p.Thumbnail
       if ($null -ne $art) {
         $script:lastArtKey = $key
-        $script:artData = $art
         $out.art = $art
       }
     }
   } catch { $out.title = ''; $out.artist = ''; $out.album = '' }
   try {
     $tl = $s.GetTimelineProperties()
-    $out.pos = [math]::Round(($tl.Position.TotalSeconds), 2)
-    $out.dur = [math]::Round(($tl.EndTime.TotalSeconds), 2)
-  } catch { $out.pos = 0; $out.dur = 0 }
+    $pos = $tl.Position.TotalSeconds
+    $dur = $tl.EndTime.TotalSeconds
+    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ($out.playing -and $dur -gt 0) {
+      try {
+        $upd = $tl.LastUpdatedTime
+        if ($upd.Year -gt 2000) {
+          $elapsed = ([DateTimeOffset]::UtcNow - $upd).TotalSeconds
+          if ($elapsed -gt 0 -and $elapsed -lt ($dur + 30)) {
+            $pos = [Math]::Min($dur, $pos + $elapsed)
+          }
+        }
+      } catch { }
+    }
+    $out.pos = [math]::Round([Math]::Max(0, $pos), 2)
+    $out.dur = [math]::Round([Math]::Max(0, $dur), 2)
+    $out.posAt = $nowMs
+  } catch { $out.pos = 0; $out.dur = 0; $out.posAt = 0 }
   if ($script:lastAppId -ne $out.appId) { $script:appVolPids = @(); $script:lastAppId = $out.appId }
   $vNow = (Read-Volume $out.appId)
   if ($vNow -lt 0 -and $null -ne $script:lastVol) { $out.vol = $script:lastVol } else { $out.vol = $vNow; if ($vNow -ge 0) { $script:lastVol = $vNow } }
   $out.muted = [AppVolume]::GetMute([int[]]$script:appVolPids)
   $script:lastMediaPlaying = [bool]$out.playing
+  if (-not $Force -and -not $out.playing) {
+    $sig = "$($out.status)|$($out.title)|$($out.artist)|$($out.pos)|$($out.dur)|$($out.vol)|$($out.muted)|$($out.appId)|$($out.shuffle)|$($out.repeat)"
+    if ($sig -eq $script:lastMediaSig -and ($nowUtc - $script:lastMediaSentAt).TotalSeconds -lt 10) { return }
+    $script:lastMediaSig = $sig
+  } else {
+    $script:lastMediaSig = ''
+  }
+  $script:lastMediaSentAt = $nowUtc
   Send-Line $out
 }
 
@@ -516,7 +542,7 @@ function Invoke-Command($c) {
     }
     'resync' { $script:mgr = $null }
   }
-  Poll-Media
+  Poll-Media $true
 }
 
 $script:lastSeq = [long]-1
@@ -551,9 +577,10 @@ function Check-Click {
   $down = (([IslandNative]::GetAsyncKeyState(0x01)) -band 0x8000) -ne 0
   if ($down -and -not $script:prevDown) {
     try {
-      Add-Type -AssemblyName System.Windows.Forms
-      $pt = [System.Windows.Forms.Cursor]::Position
-      Send-Line @{ t = 'click'; x = $pt.X; y = $pt.Y }
+      $pt = New-Object IslandNative+POINT
+      if ([IslandNative]::GetCursorPos([ref]$pt)) {
+        Send-Line @{ t = 'click'; x = $pt.X; y = $pt.Y }
+      }
     } catch { }
   }
   $script:prevDown = $down
@@ -563,22 +590,20 @@ function Check-Click {
 Send-Line @{ t = 'ready'; pid = $PID }
 $script:lastMedia = [datetime]::MinValue
 $script:lastTitle = [datetime]::MinValue
-$script:lastDump = [datetime]::MinValue
 
 while ($true) {
   if (Test-Path $script:stopFlag) { break }
   $now = [datetime]::UtcNow
-  $mediaInterval = if ($script:lastMediaPlaying) { 1000 } else { 2500 }
+  $mediaInterval = if ($script:lastMediaPlaying) { 1000 } else { 3000 }
   if (($now - $script:lastMedia).TotalMilliseconds -ge $mediaInterval) {
     $script:lastMedia = $now
     try { Poll-Media } catch { $script:lastMediaPlaying = $false; Send-Line @{ t = 'error'; where = 'media'; msg = $_.Exception.Message } }
   }
-  if (($now - $script:lastTitle).TotalMilliseconds -ge 500) {
+  if (($now - $script:lastTitle).TotalMilliseconds -ge 1000) {
     $script:lastTitle = $now
     try { Update-DshState } catch { }
   }
   try { Check-Click } catch { }
   try { Check-Commands } catch { }
-  # 命令/全局点击 20Hz 足够；命令文件按修改时间判断，不再每轮都读盘。
   Start-Sleep -Milliseconds 100
 }

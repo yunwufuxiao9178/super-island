@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $root = Split-Path $PSScriptRoot -Parent
-$name = 'super-island-v6.1.1'
+$name = 'super-island-v7.0.0'
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ('super-island-release-' + [guid]::NewGuid().ToString('N'))
 $folder = Join-Path $stage 'super-island'
 New-Item -ItemType Directory -Path $folder -Force | Out-Null

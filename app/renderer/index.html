@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>超级岛 V6.1.1 · 开源版</title>
+  <title>Super Island V7.0.0 · 开源版</title>
   <script>
     window.addEventListener('error', function (e) {
       try { window.island && window.island.log('JSERR ' + (e.message || '') + ' @' + (e.filename || '') + ':' + (e.lineno || 0)); } catch (_) {}
@@ -25,12 +25,27 @@
             <span class="lamp amber"></span>
             <span class="lamp green"></span>
           </div>
-          <div class="clock" id="clockText">--:--</div>
+          <div class="clock-widget" id="clockWidget">
+            <svg class="watch" viewBox="0 0 32 32" aria-hidden="true">
+              <circle class="watch-rim" cx="16" cy="16" r="14.8"></circle>
+              <g class="watch-ticks" id="watchTicks"></g>
+              <line class="watch-hour" id="hourHand" x1="16" y1="16" x2="16" y2="10"></line>
+              <line class="watch-minute" id="minuteHand" x1="16" y1="16" x2="16" y2="7"></line>
+              <line class="watch-second" id="secondHand" x1="16" y1="19" x2="16" y2="6"></line>
+              <circle class="watch-pin" cx="16" cy="16" r="1.25"></circle>
+            </svg>
+            <div class="clock" id="clockText">--:--</div>
+          </div>
         </div>
 
-        <div class="content" id="cMusicMini">
-          <span class="eq"><i></i><i></i><i></i></span>
-          <span class="mini-title" id="miniTitle">未在播放</span>
+        <div class="content" id="cMusicMini" title="单击显示时间">
+          <div class="mini-lead" id="miniLead">
+            <img class="mini-art" id="miniArt" alt="" />
+            <span class="eq"><i></i><i></i><i></i></span>
+          </div>
+          <div class="mini-lyric-wrap" id="miniLyricWrap">
+            <span class="mini-title" id="miniTitle">未在播放</span>
+          </div>
         </div>
 
         <div class="content" id="cStatusMini">
@@ -38,9 +53,10 @@
           <span id="statusMiniText">--</span>
         </div>
 
-        <!-- 第一级：单击岛体打开的小卡片（V5.5 的四项 + 进入完整菜单） -->
+        <!-- 第一级：单击岛体打开的小卡片 -->
         <div class="content" id="cMenu">
           <div class="menu-row" data-act="music"><span class="mi">♪</span><span class="ml">音乐</span><span class="ms" id="menuMusicSub">未在播放</span></div>
+          <div class="menu-row hidden" id="menuLyricsRow" data-act="showLyrics"><span class="mi">词</span><span class="ml">显示歌词</span><span class="ms">实时</span></div>
           <div class="menu-row" data-act="display"><span class="mi">▭</span><span class="ml">显示输出</span><span class="ms" id="menuDisplaySub">扩展</span></div>
           <div class="menu-row" data-act="more"><span class="mi">⋯</span><span class="ml">更多功能</span><span class="ms">›</span></div>
           <div class="menu-row" data-act="recenter"><span class="mi">⊙</span><span class="ml">回到顶部中央</span><span class="ms"></span></div>
@@ -53,6 +69,7 @@
           <div class="menu-row back" data-act="back"><span class="mi">‹</span><span class="ml">返回</span><span class="ms"></span></div>
           <div class="menu-row" data-act="system"><span class="mi">◐</span><span class="ml">系统与电源</span><span class="ms"></span></div>
           <div class="menu-row" data-act="monitor"><span class="mi">▥</span><span class="ml">性能监控</span><span class="ms"></span></div>
+          <div class="menu-row" data-act="clockStyle"><span class="mi">◷</span><span class="ml">时钟样式</span><span class="ms" id="clockStyleSub">数字</span></div>
           <div class="menu-row" data-act="timer"><span class="mi">◷</span><span class="ml">倒计时 / 秒表</span><span class="ms" id="menuTimerSub"></span></div>
           <div class="menu-row" data-act="clipboard"><span class="mi">▣</span><span class="ml">剪贴板历史</span><span class="ms" id="menuClipSub"></span></div>
           <div class="menu-row" data-act="todo"><span class="mi">✓</span><span class="ml">待办与便签</span><span class="ms" id="menuTodoSub"></span></div>
@@ -74,6 +91,7 @@
             <div class="mc-meta">
               <div class="mc-title" id="mcTitle">—</div>
               <div class="mc-artist" id="mcArtist"></div>
+              <div class="mc-lyric" id="mcLyric"></div>
             </div>
             <div class="mc-eq" id="mcEq"><i></i><i></i><i></i><i></i></div>
           </div>
@@ -95,7 +113,7 @@
             <button class="mc-mini-btn" id="mcShuffle" title="随机播放">↝</button>
             <button class="mc-mini-btn" id="mcRepeat" title="循环模式">↻</button>
             <button class="mc-mini-btn" id="mcMute" title="播放器静音">🔇</button>
-            <button class="mc-mini-btn" id="mcLyrics" title="搜索歌词">词</button>
+            <button class="mc-mini-btn" id="mcLyrics" title="左键切换主岛实时歌词，右键网页搜歌词">词</button>
           </div>
         </div>
 

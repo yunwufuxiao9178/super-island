@@ -25,12 +25,19 @@ $stopFlag  = Join-Path $bridge 'stop.flag'
 $statePath = Join-Path $bridge 'game-state.json'
 $cfgPath   = Join-Path $bridge 'games.json'
 $script:guardMode = 'quit'
+$script:guardCfgStamp = [long]-1
+$script:guardCfgCache = [pscustomobject]@{ mode='quit'; fullscreen=$false; restartDelay=4 }
 function Get-GuardSettings {
     try {
+        if (-not (Test-Path -LiteralPath $cfgPath)) { return $script:guardCfgCache }
+        $ticks = (Get-Item -LiteralPath $cfgPath -ErrorAction Stop).LastWriteTimeUtc.Ticks
+        if ($ticks -eq $script:guardCfgStamp) { return $script:guardCfgCache }
+        $script:guardCfgStamp = $ticks
         $j = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
         $script:guardMode = if ([string]$j.mode -eq 'hide') { 'hide' } else { 'quit' }
-        return [pscustomobject]@{ mode=$script:guardMode; fullscreen=[bool]$j.fullscreenHide; restartDelay=[Math]::Max(2,[Math]::Min(60,[int]$j.restartDelay)) }
-    } catch { return [pscustomobject]@{ mode='quit'; fullscreen=$false; restartDelay=4 } }
+        $script:guardCfgCache = [pscustomobject]@{ mode=$script:guardMode; fullscreen=[bool]$j.fullscreenHide; restartDelay=[Math]::Max(2,[Math]::Min(60,[int]$j.restartDelay)) }
+        return $script:guardCfgCache
+    } catch { return $script:guardCfgCache }
 }
 $fullscreenCs = @'
 using System;
@@ -127,44 +134,73 @@ $exeNames = @(
 $helperRegex = '^(msedgewebview2|msedge|chrome|crashpad_handler|unitycrashhandler\w*|easyanticheat\w*|battleye\w*|gameoverlayui|steamerrorreporter|dxsetup|vcredist\w*|uninst\w*|launcher|crashreport\w*)$'
 $ignoreExe = @('steam', 'steamwebhelper', 'steamservice', 'launcher', 'HoYoPlay', 'uninst', 'ClearThirdParty', 'upload_crash', 'CrashReport', 'steamerrorreporter')
 
+$ignoreSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+foreach ($x in $ignoreExe) { [void]$ignoreSet.Add($x) }
+$script:nameSet = $null
+$script:nameSetStamp = ''
+
+function Get-NameSet {
+    if ($script:nameSet -and $script:nameSetStamp -eq $script:rootsCfgStamp) { return $script:nameSet }
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($x in $exeNames) { [void]$set.Add($x) }
+    foreach ($x in $script:extraNames) { if ($x) { [void]$set.Add($x) } }
+    $script:nameSet = $set
+    $script:nameSetStamp = $script:rootsCfgStamp
+    return $set
+}
+
 function Find-RunningGame {
     $roots = Get-GameRoots
-    $names = $exeNames + $script:extraNames
-    $procs = @(Get-Process -ErrorAction SilentlyContinue)
-    $script:lastScan = [pscustomobject]@{ procs = $procs.Count; roots = $roots.Count; sample = @() }
-    foreach ($p in $procs) {
-        if ($ignoreExe -contains $p.ProcessName) { continue }
-        if ($p.ProcessName -match $helperRegex) { continue }
-        # 有窗口的游戏优先；但不少游戏（独占全屏 / 反作弊子进程）MainWindowHandle 会是 0，
-        # 这种情况按"已知 exe 名"兜底，避免整场游戏都检测不到。
-        $hasWindow = ([int64]$p.MainWindowHandle -ne 0)
-        $path = ''
-        try { $path = $p.Path } catch { }
-        if (-not $path) {
-            if ($names -contains $p.ProcessName) { return [pscustomobject]@{ pid = $p.Id; name = $p.ProcessName; path = '' } }
-            continue
-        }
-        if (-not $hasWindow -and -not ($names -contains [System.IO.Path]::GetFileNameWithoutExtension($path))) { continue }
-        if ($script:lastScan.sample.Count -lt 40) { $script:lastScan.sample += ($p.ProcessName + '=' + $path) }
-        foreach ($r in $roots) {
-            if ($path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) {
-                return [pscustomobject]@{ pid = $p.Id; name = $p.ProcessName; path = $path }
+    $nameSet = Get-NameSet
+    $procs = [System.Diagnostics.Process]::GetProcesses()
+    $script:lastScan = [pscustomobject]@{ procs = $procs.Length; roots = $roots.Count }
+    try {
+        foreach ($p in $procs) {
+            $pname = $p.ProcessName
+            if ($ignoreSet.Contains($pname)) { continue }
+            if ($pname -match $helperRegex) { continue }
+            $inNames = $nameSet.Contains($pname)
+            $hasWindow = ([int64]$p.MainWindowHandle -ne 0)
+            # 无窗口且不在已知游戏名集合：直接跳过，避免对几百个系统后台进程访问 MainModule 抛异常
+            if (-not $hasWindow -and -not $inNames) { continue }
+            $path = ''
+            try { $path = $p.MainModule.FileName } catch { }
+            if (-not $path) {
+                if ($inNames) { return [pscustomobject]@{ pid = $p.Id; name = $pname; path = '' } }
+                continue
+            }
+            if ($inNames) { return [pscustomobject]@{ pid = $p.Id; name = $pname; path = $path } }
+            foreach ($r in $roots) {
+                if ($path.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) {
+                    return [pscustomobject]@{ pid = $p.Id; name = $pname; path = $path }
+                }
+            }
+            $lower = $path.ToLowerInvariant()
+            foreach ($mk in $gameMarkers) { if ($lower.Contains($mk)) { return [pscustomobject]@{ pid = $p.Id; name = $pname; path = $path } } }
+            $base = [System.IO.Path]::GetFileNameWithoutExtension($path)
+            if ($nameSet.Contains($base)) {
+                return [pscustomobject]@{ pid = $p.Id; name = $pname; path = $path }
             }
         }
-        $lower = $path.ToLowerInvariant()
-        foreach ($mk in $gameMarkers) { if ($lower.Contains($mk)) { return [pscustomobject]@{ pid = $p.Id; name = $p.ProcessName; path = $path } } }
-        $base = [System.IO.Path]::GetFileNameWithoutExtension($path)
-        if ($names -contains $base) {
-            return [pscustomobject]@{ pid = $p.Id; name = $p.ProcessName; path = $path }
-        }
+    } finally {
+        foreach ($p in $procs) { try { $p.Dispose() } catch { } }
     }
     return $null
 }
 
+$lockPath = Join-Path $bridge 'island.lock'
 function Test-IslandRunning {
-    $e = @(Get-CimInstance Win32_Process -Filter "Name='electron.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine -like ("*" + $app + "*--no-sandbox*") })
-    return ($e.Count -gt 0)
+    try {
+        if (Test-Path -LiteralPath $lockPath) {
+            $pidStr = [System.IO.File]::ReadAllText($lockPath).Trim()
+            $pidNum = 0
+            if ([int]::TryParse($pidStr, [ref]$pidNum) -and $pidNum -gt 0) {
+                $proc = Get-Process -Id $pidNum -ErrorAction SilentlyContinue
+                if ($proc -and -not $proc.HasExited) { return $true }
+            }
+        }
+    } catch { }
+    return $false
 }
 
 function Stop-Island {
@@ -188,26 +224,35 @@ function Start-Island {
     if (Test-Path -LiteralPath $vbs) { Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + $vbs + '"') -WindowStyle Hidden }
 }
 
+$script:lastStateSig = ''
+$script:lastStateAt = [datetime]::MinValue
+$script:utf8 = New-Object System.Text.UTF8Encoding($false)
 function Write-State {
     param($Game, [bool]$Running, [bool]$AutoStopped, [bool]$AutoHidden = $false, [string]$FullscreenApp = '')
     try {
+        $gName = if ($Game) { $Game.name } else { '' }
+        $errText = if ($script:configError) { $script:configError } elseif ($script:lastPollError) { $script:lastPollError } else { '' }
+        $sig = "$gName|$Running|$AutoStopped|$AutoHidden|$FullscreenApp|$($script:guardMode)|$errText"
+        $now = Get-Date
+        if ($sig -eq $script:lastStateSig -and ($now - $script:lastStateAt).TotalSeconds -lt 15) { return }
+        $script:lastStateSig = $sig
+        $script:lastStateAt = $now
         $o = @{
-            ts        = (Get-Date).ToString('o')
-            game      = if ($Game) { $Game.name } else { $null }
-            gamePath  = if ($Game) { $Game.path } else { $null }
-            pid       = if ($Game) { $Game.pid } else { 0 }
-            running   = $Running
-            autoStopped = $AutoStopped
-            autoHidden = $AutoHidden
-            mode      = $script:guardMode
+            ts            = $now.ToString('o')
+            game          = if ($Game) { $Game.name } else { $null }
+            gamePath      = if ($Game) { $Game.path } else { $null }
+            pid           = if ($Game) { $Game.pid } else { 0 }
+            running       = $Running
+            autoStopped   = $AutoStopped
+            autoHidden    = $AutoHidden
+            mode          = $script:guardMode
             fullscreenApp = $FullscreenApp
-            trigger   = if ($Game) { $Game.name + ' · ' + $Game.path } elseif ($AutoHidden -and $FullscreenApp) { '全屏窗口 · ' + $FullscreenApp } else { $null }
-            roots     = @(Get-GameRoots).Count
-            error     = if ($script:configError) { $script:configError } elseif ($script:lastPollError) { $script:lastPollError } else { $null }
-            scanProcs = if ($script:lastScan) { $script:lastScan.procs } else { 0 }
-            cand      = if ($script:lastScan) { (@($script:lastScan.sample | Where-Object { $_ -match 'miHoYo|steamapps|Wuthering|Steam' }) -join ' | ') } else { '' }
+            trigger       = if ($Game) { $Game.name + ' · ' + $Game.path } elseif ($AutoHidden -and $FullscreenApp) { '全屏窗口 · ' + $FullscreenApp } else { $null }
+            roots         = @(Get-GameRoots).Count
+            error         = if ($errText) { $errText } else { $null }
+            scanProcs     = if ($script:lastScan) { $script:lastScan.procs } else { 0 }
         }
-        [System.IO.File]::WriteAllText($statePath, ($o | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        [System.IO.File]::WriteAllText($statePath, ($o | ConvertTo-Json -Compress), $script:utf8)
     } catch { }
 }
 
@@ -299,7 +344,7 @@ while ($true) {
     }
 
     Write-State $game $running $autoStopped
-    Start-Sleep -Seconds 2
+    Start-Sleep -Seconds 3
 }
 
 Write-Log 'exit'
